@@ -141,20 +141,24 @@ class ProjectServicesTests(unittest.TestCase):
         remove_stale_project(self.state, self.store, project)
         self.assertEqual(self.state.projects, [])
 
-    def test_scan_counts_jpegs_recursively_and_preserves_label_count(self) -> None:
-        project = create_project(self.state, self.store, "Scan")
+    def test_scan_separates_managed_and_unregistered_preserving_label_count(self):
+        from PIL import Image
+        from intake_services import IntakeStore, ensure_intake_structure, discover_source, copy_discovery
+        project = create_project(self.state, self.store, 'Scan')
         project.labeled_images = 7
-        nested = project.folder / "nested"
-        nested.mkdir()
-        (project.folder / "one.JPG").write_bytes(b"1")
-        (nested / "two.jpeg").write_bytes(b"2")
-        (nested / "ignore.png").write_bytes(b"3")
-        result = scan_project(project)
-        self.assertEqual(result.total_images, 2)
-        failures = apply_scan_results(self.state, self.store, [result])
-        self.assertEqual(failures, [])
-        self.assertEqual(project.total_images, 2)
-        self.assertEqual(project.labeled_images, 7)
+        source = self.root / 'source'
+        source.mkdir()
+        Image.new('RGB', (12, 8)).save(source / 'a.jpg')
+        unsorted, _ = ensure_intake_structure(project.folder)
+        tracking = IntakeStore(project.project_id, self.store.app_data_dir)
+        copy_discovery(discover_source(source, unsorted), tracking, tracking.load_manifest())
+        Image.new('RGB', (12, 8)).save(project.folder / 'unknown.jpg')
+        (project.folder / 'invalid.jpg').write_text('not JPEG')
+        result = scan_project(project, self.store, audit=True)
+        self.assertIsNone(result.error)
+        self.assertEqual((result.total_images, result.unregistered_count), (1, 1))
+        self.assertFalse(apply_scan_results(self.state, self.store, [result]))
+        self.assertEqual((project.total_images, project.unregistered_count, project.labeled_images), (1, 1, 7))
 
     def test_scan_does_not_follow_directory_links(self) -> None:
         project = create_project(self.state, self.store, "Links")
@@ -166,7 +170,7 @@ class ProjectServicesTests(unittest.TestCase):
             link.symlink_to(external, target_is_directory=True)
         except OSError:
             self.skipTest("Directory symlinks are not available to this Windows user.")
-        self.assertEqual(scan_project(project).total_images, 0)
+        self.assertEqual(scan_project(project, self.store).total_images, 0)
 
     def test_same_volume_library_move_updates_every_path(self) -> None:
         project = create_project(self.state, self.store, "Move Me")

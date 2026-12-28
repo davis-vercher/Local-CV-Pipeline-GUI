@@ -9,7 +9,7 @@ is integrated separately and does not replace or modify the legacy workflow.
 
 ## Setup
 
-1. Double-click `run_outdoor_vision_cv.bat`. It will use a compatible local
+1. Double-click `gui\run_outdoor_vision_cv.bat`. It will use a compatible local
    Python installation automatically when one is available.
 2. Install the local dependencies once with:
 
@@ -30,8 +30,8 @@ drive locations are not guaranteed or supported.
    remembers an `outdoor_vision_CV` project library there.
 2. Select **New Project**, enter a valid Windows folder name of at most 25
    characters, and create the project.
-3. Search or sort the project cards. Select **Refresh** to recount JPEG files
-   recursively in every project.
+3. Search or sort the project cards. Select **Refresh** to audit managed image
+   locations and report unregistered JPEGs in every project.
 4. Click a project card to enter its project-tools screen, or click its
    path to open the folder in Windows File Explorer.
 5. Use the card's ellipsis menu to rename or permanently delete a project.
@@ -44,18 +44,44 @@ drive locations are not guaranteed or supported.
    `intake\unsorted` and `intake\sorted` inside the project.
 2. Drop one local folder onto the import area or use **Browse for Folder**. Review
    the recursive JPEG scan and confirm Import. Files are copied, flattened, and
-   collision-renamed; originals remain unchanged.
+   renamed to project-lifetime sequence names; originals remain unchanged.
 3. Create direct class folders and explicitly assign classes to number keys 0-9.
 4. Select **Start / Resume Sorting**. Classify with a mapped number key or button,
    use Skip to move an image behind the complete queue, and use multi-step Undo
    for classifications made in the active session.
-5. Use **Review Master Dataset** for direct JPEG counts and File Explorer links.
+5. Use **Review Master Dataset** for direct managed JPEG counts, unregistered-file warnings, and File Explorer links.
 
-Queue manifests and class mappings are stored privately in the user's local
-application-data folder and are bound to the project's stable internal ID.
+### Durable image identity
 
-Private registry data is stored in the user's local Windows application-data
-folder. User project folders contain only user-visible project content.
+Every completed Intake import receives a new UUIDv4, a SHA-256 fingerprint of the
+exact encoded JPEG bytes, and a project-lifetime name such as `IMG0000001.jpg`.
+Both `.jpg` and `.jpeg` sources become `.jpg` copies without changing their bytes.
+Identical-byte copies keep separate UUIDs; import does not check for duplicates.
+
+Sorting, Undo, and class renames preserve identity. Sorted images remain tracked.
+Use **Image Details** on the sorting toolbar to select/copy the UUID, encoded-byte
+SHA-256, provenance, dimensions, and current location. Filename collisions during
+Sort/Undo allocate another standard sequence and are disclosed.
+
+Home **Refresh** audits managed paths in the background with progress and Cancel.
+It reconnects unambiguous same-project moves, preserves ambiguous records, and
+removes confirmed missing records only after a complete project scan. It does not
+rehash files still at their expected paths. Manually added JPEGs remain
+**unregistered** and are reported separately from managed totals.
+
+Tracking manifests, validated backups, and class mappings live privately under
+`%LOCALAPPDATA%/OutdoorVisionCV`, keyed by stable project ID. Interrupted
+operations recover when Intake opens. Do not delete private records to clear an
+error. **Rebuild Tracking Records** explicitly assigns new identities when records
+cannot be recovered and discloses lost provenance/history.
+
+Existing schema-v1 projects are preserved without automatic migration. Create a
+new project and import copies through Intake to use durable identity. Unsupported
+newer tracking versions are never overwritten by this version.
+
+See the [image tracking integration guide](docs/IMAGE_TRACKING.md) for storage, recovery,
+service APIs, and development verification. MegaDetector and bounding boxes are
+not included in this release.
 
 ## Legacy JPEG Sorter Use
 
@@ -79,3 +105,14 @@ added to the moved filename. Folder choices are saved locally in
 From the repository root, run:
 
     python -m unittest discover -s gui -p "test_*.py" -v
+
+For a project-local environment (used first by the desktop launcher when present):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r gui\requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s gui -p "test_*.py" -v
+```
+
+Run these commands from the repository root. The optional representative benchmark
+is `.\.venv\Scripts\python.exe gui\benchmark_identity.py --images 10000`.

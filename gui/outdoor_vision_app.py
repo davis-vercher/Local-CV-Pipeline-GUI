@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import math
+import queue
 import os
 from pathlib import Path
 import threading
@@ -81,6 +82,7 @@ class OutdoorVisionApp:
         self.intake_ui = None
         self.stats_refresh_running = False
         self.stats_refresh_pending = False
+        self.refresh_cancel = None
 
         self.root.title(APP_TITLE)
         self.root.geometry("1120x790")
@@ -404,13 +406,16 @@ class OutdoorVisionApp:
             path_label = tk.Label(left, text=project.path, bg=background, fg=ACCENT, font=(FONT, 8, "underline"), anchor="w", cursor="hand2")
             path_label.bind("<Button-1>", lambda _event, p=project: self._open_folder(p))
         path_label.pack(anchor="w", pady=(4, 0))
-        tk.Label(left, text=f"Last edited {format_local_timestamp(project.last_edited)}", bg=background, fg=SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x", pady=(5, 0))
+        edited_text = f"Last edited {format_local_timestamp(project.last_edited)}"
+        if project.unregistered_count:
+            edited_text += f"   •   {project.unregistered_count} unregistered JPEGs"
+        tk.Label(left, text=edited_text, bg=background, fg=DANGER if project.unregistered_count else SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x", pady=(5, 0))
 
         labeled, total, percentage = progress_values(project)
         stats = tk.Frame(card, bg=background, width=265)
         stats.pack(side="left", fill="y", padx=8, pady=15)
         stats.pack_propagate(False)
-        tk.Label(stats, text=f"{total} image{'s' if total != 1 else ''}", bg=background, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
+        tk.Label(stats, text=(f"{total} managed image{'s' if total != 1 else ''}" if project.tracking_available else "Tracking unavailable"), bg=background, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
         ttk.Progressbar(stats, value=percentage, maximum=100).pack(fill="x", pady=(8, 5))
         tk.Label(stats, text=f"{labeled} / {total} labeled  -  {percentage}%", bg=background, fg=SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x")
 
@@ -463,31 +468,89 @@ class OutdoorVisionApp:
         for control in (self.new_button, self.settings_button, self.refresh_button, self.sort_combo):
             control.configure(state="normal" if control is not self.sort_combo else "readonly")
 
-    def _refresh_statistics(self) -> None:
-        if self.app_state != "home_ready":
+    def _refresh_statistics(self, audit=True, notify=True):
+        if self.app_state != 'home_ready':
             return
-        self._set_busy("refreshing_statistics", "Refreshing project statistics...")
+        self._set_busy('refreshing_statistics', 'Auditing project tracking…' if audit else 'Loading managed counts…')
         projects = list(self.state.projects)
-
-        def work() -> None:
-            results = [scan_project(project) for project in projects]
-            self.root.after(0, lambda: self._finish_refresh(results))
-
+        messages = queue.Queue()
+        self.refresh_cancel = threading.Event()
+        controls = ttk.Frame(self.refresh_button.master)
+        controls.grid(row=1, column=0, columnspan=4, sticky='e', pady=(5, 0))
+        bar = ttk.Progressbar(controls, maximum=max(1, len(projects)), length=160)
+        bar.pack(side='left', padx=8)
+        ttk.Button(controls, text='Cancel', command=self.refresh_cancel.set).pack(side='left')
+        def work():
+            results = []
+            try:
+                for index, project in enumerate(projects):
+                    if self.refresh_cancel.is_set():
+                        break
+                    result = scan_project(project, self.store, self.refresh_cancel,
+                        lambda message, name=project.name: messages.put(('progress', f'{name}: {message}')), audit=audit)
+                    results.append(result)
+                    messages.put(('project', index + 1))
+            except Exception as error:
+                messages.put(('error', str(error)))
+            finally:
+                messages.put(('done', results))
+        def poll():
+            try:
+                while True:
+                    kind, value = messages.get_nowait()
+                    if kind == 'progress':
+                        self.status_var.set(value)
+                    elif kind == 'project':
+                        bar.configure(value=value)
+                    elif kind == 'error':
+                        messagebox.showerror(APP_TITLE, value, parent=self.root)
+                    elif kind == 'done':
+                        controls.destroy()
+                        self._finish_refresh(value, notify and audit)
+                        return
+            except queue.Empty:
+                self.root.after(60, poll)
         threading.Thread(target=work, daemon=True).start()
+        self.root.after(30, poll)
 
-    def _finish_refresh(self, results) -> None:
+    def _finish_refresh(self, results, notify=True):
         try:
             failures = apply_scan_results(self.state, self.store, results)
         except Exception as error:
-            self._clear_busy("Refresh failed")
-            messagebox.showerror(APP_TITLE, f"Project statistics could not be saved:\n\n{error}", parent=self.root)
-            return
+            failures = [f'Display cache could not be saved; committed tracking remains authoritative: {error}']
+        cancelled = self.refresh_cancel is not None and self.refresh_cancel.is_set()
+        completed = sum(not r.error and not getattr(r, 'cancelled', False) for r in results)
+        self._clear_busy(f'{"Cancelled" if cancelled else "Refresh complete"}: {completed} project(s) completed, {len(failures)} issue(s)')
+        self.refresh_cancel = None
         self._render_projects()
-        if failures:
-            self._clear_busy(f"Refresh completed with {len(failures)} issue(s)")
-            messagebox.showwarning(APP_TITLE, "Some projects could not be scanned:\n\n" + "\n".join(failures), parent=self.root)
-        else:
-            self._clear_busy(f"Refreshed {len(results)} project(s)")
+        if notify:
+            dialog = self._dialog('Refresh Results', 830, 610)
+            text = tk.Text(dialog, wrap='word', bg=SURFACE_ALT, fg=TEXT, padx=16, pady=16)
+            scroll = ttk.Scrollbar(dialog, command=text.yview)
+            text.configure(yscrollcommand=scroll.set)
+            scroll.pack(side='right', fill='y')
+            text.pack(fill='both', expand=True, padx=16, pady=16)
+            lines = [f'{completed} projects completed. ' + ('Cancelled; incomplete projects were not applied.' if cancelled else '')]
+            for result in results:
+                project = next((p for p in self.state.projects if p.project_id == result.project_id), None)
+                name = project.name if project else result.project_id
+                status = 'Cancelled (unchanged)' if getattr(result, 'cancelled', False) else ('Failed (unchanged)' if result.error else f'{result.total_images} managed / {result.unregistered_count} unregistered')
+                lines.append(f'{name}: {status}')
+            if failures:
+                lines.append('\n' + '\n'.join(failures))
+            summary = '\n\n'.join(lines)
+            text.insert('1.0', summary)
+            text.configure(state='disabled')
+            row = ttk.Frame(dialog, padding=12)
+            row.pack(fill='x')
+            def expand():
+                text.configure(state='normal')
+                text.delete('1.0', 'end')
+                text.insert('1.0', summary + '\n\n' + '\n\n'.join(r.details() for r in results if hasattr(r, 'details')))
+                text.configure(state='disabled')
+            ttk.Button(row, text='Show locations and details', command=expand).pack(side='left')
+            ttk.Button(row, text='Close', command=dialog.destroy).pack(side='right')
+            dialog.bind('<Escape>', lambda event: dialog.destroy())
 
     def _show_new_project(self) -> None:
         self._show_name_dialog("New Project", "Create Project", self._create_named_project)
@@ -554,6 +617,8 @@ class OutdoorVisionApp:
         validate()
 
     def _show_project_menu(self, project: ProjectRecord) -> None:
+        if self.app_state != "home_ready":
+            return
         menu = tk.Menu(self.root, tearoff=False, bg=SURFACE_ALT, fg=TEXT, activebackground=ACCENT, activeforeground="#ffffff")
         if project.folder.is_dir():
             menu.add_command(label="Rename", command=lambda: self._show_rename(project))
@@ -703,7 +768,7 @@ class OutdoorVisionApp:
 
     def _return_home(self) -> None:
         self._build_home()
-        self._refresh_statistics()
+        self._refresh_statistics(audit=False, notify=False)
 
     def refresh_project_record(self, project: ProjectRecord) -> None:
         """Recount one project off the UI thread, coalescing rapid requests."""
@@ -713,23 +778,30 @@ class OutdoorVisionApp:
             return
         self.stats_refresh_running = True
 
-        def work() -> None:
-            result = scan_project(project)
-            self.root.after(0, lambda: finish(result))
-
-        def finish(result) -> None:
+        messages = queue.Queue()
+        def work():
             try:
+                messages.put(scan_project(project, self.store))
+            except Exception as error:
+                messages.put(error)
+        def poll():
+            try:
+                result = messages.get_nowait()
+            except queue.Empty:
+                self.root.after(60, poll)
+                return
+            try:
+                if isinstance(result, Exception):
+                    raise result
                 apply_scan_results(self.state, self.store, [result])
-            except Exception:
-                # The initiating Intake operation has already reported its own
-                # success or failure. A later manual Refresh remains available.
-                pass
+            except Exception as error:
+                self.status_var.set(f'Managed statistics need Refresh: {error}')
             self.stats_refresh_running = False
             if self.stats_refresh_pending:
                 self.stats_refresh_pending = False
                 self.refresh_project_record(project)
-
         threading.Thread(target=work, daemon=True).start()
+        self.root.after(30, poll)
 
     def _show_settings(self) -> None:
         if self.app_state != "home_ready":
@@ -812,6 +884,10 @@ class OutdoorVisionApp:
         return dialog
 
     def _close(self) -> None:
+        if self.refresh_cancel is not None:
+            self.refresh_cancel.set()
+            messagebox.showinfo(APP_TITLE, "Cancelling Refresh. Close the app after it finishes.", parent=self.root)
+            return
         if self.intake_ui is not None and not self.intake_ui.confirm_close():
             return
         self._dispose_intake()
@@ -821,9 +897,22 @@ class OutdoorVisionApp:
 
 
 def main() -> None:
+    from image_store import WriterGuard
+    store = StateStore()
     root = TkinterDnD.Tk() if TkinterDnD is not None else tk.Tk()
-    OutdoorVisionApp(root)
-    root.mainloop()
+    try:
+        guard = WriterGuard(store.app_data_dir)
+    except RuntimeError as error:
+        root.withdraw()
+        messagebox.showerror(APP_TITLE, str(error), parent=root)
+        root.destroy()
+        return
+    try:
+        app = OutdoorVisionApp(root, store)
+        root.after_idle(lambda: app._refresh_statistics(audit=False, notify=False))
+        root.mainloop()
+    finally:
+        guard.close()
 
 
 if __name__ == "__main__":
