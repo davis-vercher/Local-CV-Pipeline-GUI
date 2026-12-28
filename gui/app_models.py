@@ -25,6 +25,10 @@ class ProjectRecord:
     total_images: int = 0
     labeled_images: int = 0
     project_id: str = field(default_factory=lambda: str(uuid4()))
+    unregistered_count: int = 0
+    tracking_available: bool = False
+    tracking_revision: int = 0
+    statistics_observed_at: str | None = None
 
     @property
     def folder(self) -> Path:
@@ -39,6 +43,10 @@ class ProjectRecord:
             last_edited=str(data.get("last_edited") or utc_now_iso()),
             total_images=int(data.get("total_images", 0)),
             labeled_images=int(data.get("labeled_images", 0)),
+            unregistered_count=int(data.get("unregistered_count", 0)),
+            tracking_available=bool(data.get("tracking_available", False)),
+            tracking_revision=int(data.get("tracking_revision", 0)),
+            statistics_observed_at=data.get("statistics_observed_at"),
         )
 
     def to_dict(self) -> dict[str, Any]:

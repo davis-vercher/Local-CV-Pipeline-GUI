@@ -1,0 +1,12 @@
+{
+  "environment": "Local Windows workspace; Python 3.12; Pillow 12.3.0",
+  "fixture": "10000 small JPEGs and managed records in an isolated temporary project",
+  "images": 10000,
+  "manifest_save_seconds": 0.707,
+  "manifest_load_seconds": 0.146,
+  "queue_skip_seconds": 0.952,
+  "classification_seconds": 2.04,
+  "refresh_seconds": 9.478,
+  "refresh_progress_callbacks": 43,
+  "notes": "Metadata/workflow benchmark, not an import-throughput benchmark. Timings depend on disk, image sizes, and system load. Correct managed total verified."
+}

@@ -26,8 +26,8 @@ drive locations are not guaranteed or supported.
    remembers an `outdoor_vision_CV` project library there.
 2. Select **New Project**, enter a valid Windows folder name of at most 25
    characters, and create the project.
-3. Search or sort the project cards. Select **Refresh** to recount JPEG files
-   recursively in every project.
+3. Search or sort the project cards. Select **Refresh** to audit managed image
+   locations and report unregistered JPEGs in every project.
 4. Click a project card to enter its project-tools screen, or click its
    path to open the folder in Windows File Explorer.
 5. Use the card's ellipsis menu to rename or permanently delete a project.
@@ -38,19 +38,44 @@ drive locations are not guaranteed or supported.
 
 1. Open a project, click **Intake**, then drop or browse to exactly one local
    source folder.
-2. Review valid, invalid, skipped, collision, byte, and destination details before
+2. Review valid, invalid, skipped, standard-format rename, filename capacity, byte, and destination details before
    confirming the copy. Source files are never moved or modified.
 3. Create direct classes under `intake\sorted` and explicitly map them to 0-9.
 4. Sort with keys or buttons. Skip changes only queue order; Undo is multi-step
    within the active sorting session.
-5. Review the physical master dataset from the summary-only Review screen.
+5. Review the physical master dataset from the Review screen with managed counts and separate unregistered/invalid-file details.
 
-Private queue manifests and mappings live in the user's local application-data
-folder and follow projects through rename and whole-library relocation by stable
-project ID.
+### Durable image identity
 
-Private registry data is stored in the user's local Windows application-data
-folder. User project folders contain only user-visible project content.
+Every completed Intake import receives a new UUIDv4, a SHA-256 fingerprint of the
+exact encoded JPEG bytes, and a project-lifetime name such as `IMG0000001.jpg`.
+Both `.jpg` and `.jpeg` sources become `.jpg` copies without changing their bytes.
+Identical-byte copies keep separate UUIDs; import does not check for duplicates.
+
+Sorting, Undo, and class renames preserve identity. Sorted images remain tracked.
+Use **Image Details** on the sorting toolbar to select/copy the UUID, encoded-byte
+SHA-256, provenance, dimensions, and current location. Filename collisions during
+Sort/Undo allocate another standard sequence and are disclosed.
+
+Home **Refresh** audits managed paths in the background with progress and Cancel.
+It reconnects unambiguous same-project moves, preserves ambiguous records, and
+removes confirmed missing records only after a complete project scan. It does not
+rehash files still at their expected paths. Manually added JPEGs remain
+**unregistered** and are reported separately from managed totals.
+
+Tracking manifests, validated backups, and class mappings live privately under
+`%LOCALAPPDATA%/OutdoorVisionCV`, keyed by stable project ID. Interrupted
+operations recover when Intake opens. Do not delete private records to clear an
+error. **Rebuild Tracking Records** explicitly assigns new identities when records
+cannot be recovered and discloses lost provenance/history.
+
+Existing schema-v1 projects are preserved without automatic migration. Create a
+new project and import copies through Intake to use durable identity. Unsupported
+newer tracking versions are never overwritten by this version.
+
+See the [image tracking integration guide](../docs/IMAGE_TRACKING.md) for storage, recovery,
+service APIs, and development verification. MegaDetector and bounding boxes are
+not included in this release.
 
 ## Legacy JPEG Sorter Use
 
@@ -74,3 +99,14 @@ added to the moved filename. Folder choices are saved locally in
 From the repository root, run:
 
     python -m unittest discover -s . -p "test_*.py" -v
+
+For a project-local environment (used first by the desktop launcher when present):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r gui\requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s gui -p "test_*.py" -v
+```
+
+Run these commands from the repository root. The optional representative benchmark
+is `.\.venv\Scripts\python.exe gui\benchmark_identity.py --images 10000`.

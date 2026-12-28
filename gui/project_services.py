@@ -42,6 +42,8 @@ class ScanResult:
     latest_modified: str
     missing: bool = False
     error: str | None = None
+    unregistered_count: int = 0
+    revision: int = 0
 
 
 def windows_path_key(path: Path) -> str:
@@ -142,9 +144,19 @@ def create_project(state: AppState, store: StateStore, name: str) -> ProjectReco
     target.mkdir()
     project = ProjectRecord(name=valid_name, path=str(target.resolve()))
     state.projects.append(project)
+    from image_store import ImageStore
+    tracking = ImageStore(project.project_id, store.app_data_dir)
     try:
+        tracking.initialize()
+        project.tracking_available = True
         store.save(state)
     except Exception:
+        for private_path in (tracking.manifest_path, tracking.backup_path):
+            private_path.unlink(missing_ok=True)
+        try:
+            tracking.folder.rmdir()
+        except OSError:
+            pass
         try:
             target.rmdir()
         except OSError as rollback_error:
@@ -255,45 +267,29 @@ def _is_directory_link(path: Path, entry: os.DirEntry[str] | None = None) -> boo
         return False
 
 
-def scan_project(project: ProjectRecord) -> ScanResult:
-    root = project.folder
-    if not root.is_dir():
-        return ScanResult(project.project_id, project.total_images, project.last_edited, missing=True)
-    total = 0
-    latest = root.stat().st_mtime
-    pending = [root]
+def scan_project(project: ProjectRecord, store=None, cancel=None, progress=None, audit=False):
+    """Read managed counts; only explicit audit reconciles and removes missing records."""
+    from image_store import ImageStore
+    from image_tracking import open_tracking, update_totals
+    from image_reconciliation import reconcile
+    from image_models import ManifestError
+    tracking = ImageStore(project.project_id, store.app_data_dir if store else None)
+    if not project.folder.is_dir():
+        return ScanResult(project.project_id, project.total_images, project.last_edited, missing=True, error='Project folder is missing.')
     try:
-        while pending:
-            folder = pending.pop()
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    path = Path(entry.path)
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                        latest = max(latest, info.st_mtime)
-                        if entry.is_dir(follow_symlinks=False):
-                            if not _is_directory_link(path, entry):
-                                pending.append(path)
-                        elif entry.is_file(follow_symlinks=False) and path.suffix.casefold() in IMAGE_SUFFIXES:
-                            total += 1
-                    except OSError as error:
-                        return ScanResult(
-                            project.project_id,
-                            total,
-                            project.last_edited,
-                            error=f"{path}: {error}",
-                        )
-        latest_iso = datetime.fromtimestamp(latest, tz=timezone.utc).isoformat()
-        if _parse_timestamp(project.last_edited) > _parse_timestamp(latest_iso):
-            latest_iso = project.last_edited
-        return ScanResult(project.project_id, total, latest_iso)
-    except OSError as error:
-        return ScanResult(
-            project.project_id,
-            total,
-            project.last_edited,
-            error=f"{root}: {error}",
-        )
+        with tracking.operation_lock:
+            if audit:
+                open_tracking(tracking, project.folder)
+                return reconcile(tracking, project.folder, cancel, progress)
+            # A background display-count refresh must not quietly complete an import
+            # whose unresolved result is still being shown to the user.
+            state = tracking.load_manifest()
+            if state.pending_operation:
+                raise ManifestError('An interrupted operation needs recovery. Open Intake to continue.')
+            return ScanResult(project.project_id, state.statistics['managed_total'], project.last_edited,
+                              unregistered_count=state.statistics['unregistered_count'], revision=state.revision)
+    except (OSError, ValueError, ManifestError) as error:
+        return ScanResult(project.project_id, project.total_images, project.last_edited, error=str(error))
 
 
 def _parse_timestamp(value: str) -> datetime:
@@ -306,21 +302,27 @@ def _parse_timestamp(value: str) -> datetime:
         return datetime.fromtimestamp(0, tz=timezone.utc)
 
 
-def apply_scan_results(
-    state: AppState, store: StateStore, results: list[ScanResult]
-) -> list[str]:
-    failures: list[str] = []
+def apply_scan_results(state, store, results):
+    """Publish derived caches on the caller's serialized main-thread path."""
+    failures = []
     by_id = {project.project_id: project for project in state.projects}
     for result in results:
         project = by_id.get(result.project_id)
-        if project is None:
+        if project is None or getattr(result, 'cancelled', False):
             continue
         if result.error:
-            failures.append(f"{project.name}: {result.error}")
+            failures.append(f'{project.name}: {result.error}')
+            project.tracking_available = False
             continue
         if not result.missing:
+            if result.revision < project.tracking_revision:
+                continue
             project.total_images = result.total_images
-            project.last_edited = result.latest_modified
+            project.unregistered_count = result.unregistered_count
+            project.tracking_revision = result.revision
+            project.tracking_available = True
+            project.statistics_observed_at = utc_now_iso()
+            project.last_edited = max(project.last_edited, result.latest_modified)
     store.save(state)
     return failures
 

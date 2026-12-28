@@ -2,6 +2,14 @@
 setlocal
 cd /d "%~dp0"
 
+if exist "%~dp0..\.venv\Scripts\python.exe" (
+    "%~dp0..\.venv\Scripts\python.exe" -c "import tkinter, PIL, send2trash, tkinterdnd2" >nul 2>&1
+    if not errorlevel 1 (
+        "%~dp0..\.venv\Scripts\python.exe" "%~dp0outdoor_vision_app.py"
+        goto :end
+    )
+)
+
 py -c "import tkinter" >nul 2>&1
 if not errorlevel 1 (
     py -c "import PIL, send2trash, tkinterdnd2" >nul 2>&1

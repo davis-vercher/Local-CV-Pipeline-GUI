@@ -14,6 +14,9 @@ from typing import Any, Callable
 from PIL import Image, ImageOps, ImageTk
 
 from app_models import ProjectRecord
+from image_models import UnsupportedManifest
+from image_tracking import open_tracking
+from intake_services import image_details
 from intake_services import (
     ClassificationRecord,
     DiscoveryResult,
@@ -84,27 +87,46 @@ class IntakeUI:
         self.sorting_busy = False
         self.worker_active = False
         self.disposed = False
-        self._load_private_state()
-        self.show_landing()
+        self._enter_tracking()
 
-    def _load_private_state(self) -> None:
+    def _enter_tracking(self, on_ready=None):
+        self.app.app_state = 'intake_recovering'
+        shell = self._screen('Opening Intake', 'Validating records and recovering interrupted operations')
+        ttk.Label(shell, text='Loading project tracking…', font=(FONT, 14, 'bold')).pack(pady=180)
+        def work(report):
+            manifest = open_tracking(self.store, self.project.folder)
+            try:
+                mappings, mapping_error = self.store.load_mappings(), None
+            except MappingError as error:
+                mappings, mapping_error = {}, str(error)
+            return manifest, mappings, mapping_error
+        def done(result, error):
+            self.rebuild_allowed = not isinstance(error, UnsupportedManifest)
+            if error:
+                self.manifest, self.manifest_error = None, str(error)
+            else:
+                self.manifest, self.mappings, self.mapping_error = result
+                self.manifest_error = None
+            self.show_landing()
+            if self.store.recovery_notice:
+                messagebox.showinfo(APP_TITLE, self.store.recovery_notice, parent=self.root)
+                self.store.recovery_notice = None
+            if not error and on_ready:
+                on_ready()
+        self._run_worker(work, done)
+
+    def _load_private_state(self):
         try:
             self.manifest = self.store.load_manifest()
+            if self.manifest.pending_operation:
+                raise ManifestError('Interrupted operation needs recovery. Return to Intake.')
             self.manifest_error = None
         except ManifestError as error:
-            self.manifest = None
-            self.manifest_error = str(error)
+            self.manifest, self.manifest_error = None, str(error)
         try:
             self.mappings = self.store.load_mappings()
-            self.mapping_error = None
         except MappingError as error:
-            self.mappings = {}
             self.mapping_error = str(error)
-            messagebox.showerror(
-                APP_TITLE,
-                f"Class mappings could not be loaded. Intake will not overwrite them.\n\n{error}",
-                parent=self.root,
-            )
 
     def _clear(self) -> None:
         if self.poll_job:
@@ -199,6 +221,8 @@ class IntakeUI:
 
         def poll() -> None:
             self.poll_job = None
+            if self.disposed:
+                return
             try:
                 while True:
                     kind, value = messages.get_nowait()
@@ -230,10 +254,12 @@ class IntakeUI:
             warning.pack(fill="x", pady=(0, 12))
             tk.Label(
                 warning,
-                text="The Intake queue manifest is corrupt or unreadable. Sorting is blocked.",
+                text=self.manifest_error, wraplength=580, justify="left",
                 bg="#35282a", fg=TEXT, font=(FONT, 10, "bold"), anchor="w",
-            ).pack(side="left", padx=14, pady=12)
-            ttk.Button(warning, text="Repair Intake Queue", command=self._repair_queue).pack(side="right", padx=12, pady=8)
+            ).pack(fill="x", padx=14, pady=12)
+            ttk.Button(warning, text="Retry Recovery", command=self._enter_tracking).pack(side="right", padx=8, pady=8)
+            if getattr(self, "rebuild_allowed", True):
+                ttk.Button(warning, text="Rebuild Tracking Records", command=self._repair_queue).pack(side="right", padx=8, pady=8)
         if self.mapping_error:
             warning = tk.Frame(shell, bg="#35282a", highlightbackground=DANGER, highlightthickness=1)
             warning.pack(fill="x", pady=(0, 12))
@@ -270,7 +296,7 @@ class IntakeUI:
         browse.pack(padx=18, pady=(0, 18))
         if self.manifest_error:
             browse.configure(state="disabled")
-            drop.configure(text="Repair the Intake queue before importing", cursor="arrow")
+            drop.configure(text="Recover tracking records before importing", cursor="arrow")
             drop.unbind("<Button-1>")
         else:
             self._register_drop_target(drop)
@@ -293,7 +319,7 @@ class IntakeUI:
             if current not in classes:
                 current = UNASSIGNED
             variable = tk.StringVar(value=current)
-            combo = ttk.Combobox(mapping_area, textvariable=variable, values=(UNASSIGNED, *classes), state="readonly", width=27)
+            combo = ttk.Combobox(mapping_area, textvariable=variable, values=(UNASSIGNED, *classes), state="disabled" if self.manifest_error else "readonly", width=27)
             combo.grid(row=row, column=1, sticky="ew", padx=(5, 0), pady=2)
             combo.bind("<<ComboboxSelected>>", lambda _event, k=key, v=variable: self._change_mapping(k, v.get()))
         mapping_area.columnconfigure(1, weight=1)
@@ -323,9 +349,9 @@ class IntakeUI:
             self.class_list.insert("end", name)
         actions = tk.Frame(classes_card, bg=SURFACE)
         actions.pack(fill="x", padx=18, pady=(0, 12))
-        ttk.Button(actions, text="New Class", command=self._new_class).pack(side="left")
-        ttk.Button(actions, text="Rename", command=self._rename_selected_class).pack(side="left", padx=6)
-        ttk.Button(actions, text="Delete", command=self._delete_selected_class).pack(side="left")
+        ttk.Button(actions, text="New Class", command=self._new_class, state="disabled" if self.manifest_error else "normal").pack(side="left")
+        ttk.Button(actions, text="Rename", command=self._rename_selected_class, state="disabled" if self.manifest_error else "normal").pack(side="left", padx=6)
+        ttk.Button(actions, text="Delete", command=self._delete_selected_class, state="disabled" if self.manifest_error else "normal").pack(side="left")
 
         has_mapping = any(name in classes for name in self.mappings.values())
         can_sort = queue_count > 0 and has_mapping and self.manifest is not None
@@ -335,7 +361,7 @@ class IntakeUI:
             start.configure(state="disabled")
         guidance = "Ready to sort."
         if self.manifest_error:
-            guidance = "Repair the Intake queue before sorting."
+            guidance = "Recover tracking records before sorting."
         elif queue_count == 0:
             guidance = "Import images before sorting."
         elif not has_mapping:
@@ -386,7 +412,7 @@ class IntakeUI:
         ttk.Button(card, text="Cancel", command=self.cancel_event.set).pack()
 
         def work(report: Callable[[Any], None]) -> DiscoveryResult:
-            return discover_source(source, self.unsorted, self.cancel_event, report)
+            return discover_source(source, self.unsorted, self.cancel_event, report, self.store)
 
         def progress(value: Any) -> None:
             count.set(f"{int(value)} filesystem entries examined")
@@ -416,7 +442,8 @@ class IntakeUI:
             ("Valid JPEGs", str(len(discovery.valid))),
             ("Invalid / unreadable", str(len(discovery.invalid))),
             ("Hidden / system / reparse skipped", str(discovery.hidden_or_system_skipped)),
-            ("Filename collisions", str(discovery.collision_count)),
+            ("Standard-format renames", str(discovery.collision_count)),
+            ("Available sequence filenames", f"{discovery.available_sequences:,}"),
             ("Estimated copy bytes", f"{discovery.total_bytes:,}"),
         )
         for row, (label, value) in enumerate(values):
@@ -434,6 +461,9 @@ class IntakeUI:
         ttk.Button(buttons, text="Cancel", command=self.show_landing).pack(side="right")
         import_button = ttk.Button(buttons, text="Import", style="Accent.TButton", command=lambda: self._begin_copy(discovery))
         import_button.pack(side="right", padx=(0, 8))
+        if discovery.available_sequences < len(discovery.valid) or not discovery.valid:
+            import_button.configure(state="disabled")
+            tk.Label(card, text="No valid images or insufficient filename capacity.", bg=SURFACE, fg=DANGER).pack(anchor="w", padx=24)
         try:
             free = require_destination_space(self.unsorted, 0)
         except OSError as error:
@@ -468,7 +498,7 @@ class IntakeUI:
             )
             return
         if self.manifest is None:
-            messagebox.showerror(APP_TITLE, "Repair the Intake queue before importing.", parent=self.root)
+            messagebox.showerror(APP_TITLE, "Recover tracking records before importing.", parent=self.root)
             return
         self.app.app_state = "intake_copying"
         shell = self._screen("Copying JPEGs", str(self.unsorted))
@@ -501,7 +531,7 @@ class IntakeUI:
         def done(result: Any, error: Exception | None) -> None:
             if error:
                 messagebox.showerror(APP_TITLE, f"Import failed:\n\n{error}", parent=self.root)
-                self.show_landing()
+                self._enter_tracking()
                 return
             self.app.refresh_project_record(self.project)
             self.show_results(result)
@@ -518,7 +548,7 @@ class IntakeUI:
             ("Copied", result.copied),
             ("Invalid / unreadable skipped", len(result.invalid)),
             ("Failed during copying", len(result.failed)),
-            ("Collision-renamed", len(result.renamed)),
+            ("Standard-format renames", result.renamed_count),
             ("Total bytes copied", f"{result.bytes_copied:,}"),
             ("Destination", result.destination),
         )
@@ -532,8 +562,7 @@ class IntakeUI:
                 "The import was cancelled." if result.cancelled else f"The import stopped: {result.systemic_error}"
             )
             warning += (
-                "\n\nFiles copied before the stop remain in intake/unsorted. Before reattempting or sorting, consider clearing everything in "
-                "intake/unsorted. That also removes earlier unsorted imports, but does not affect intake/sorted."
+                "\n\nCompleted imports retain their identities. Return to Intake to recover any interrupted operation before continuing."
             )
             tk.Label(card, text=warning, bg=SURFACE, fg=DANGER, justify="left", wraplength=820).pack(anchor="w", padx=24, pady=(0, 10))
         details = tk.Frame(card, bg=SURFACE)
@@ -542,18 +571,16 @@ class IntakeUI:
             ttk.Button(details, text="Invalid details", command=lambda: self._show_details("Invalid or unreadable", result.invalid)).pack(side="left", padx=(0, 6))
         if result.failed:
             ttk.Button(details, text="Failed details", command=lambda: self._show_details("Failed during copying", result.failed)).pack(side="left", padx=(0, 6))
-        if result.renamed:
-            ttk.Button(details, text="Renamed details", command=lambda: self._show_details("Collision-renamed files", result.renamed)).pack(side="left")
         buttons = tk.Frame(card, bg=SURFACE)
         buttons.pack(side="bottom", fill="x", padx=24, pady=22)
-        ttk.Button(buttons, text="Back to Intake", command=self.show_landing).pack(side="right")
-        ttk.Button(buttons, text="Import Another Folder", command=self._browse_source).pack(side="right", padx=8)
+        ttk.Button(buttons, text="Back to Intake", command=self._enter_tracking).pack(side="right")
+        ttk.Button(buttons, text="Import Another Folder", command=self._browse_source, state="disabled" if result.systemic_error else "normal").pack(side="right", padx=8)
         queue_ready = self.manifest is not None and active_queue(self.manifest, self.unsorted)
         classes = discover_classes(self.sorted_folder)
         valid_mapping = any(name in classes for name in self.mappings.values())
         start = ttk.Button(buttons, text="Start Sorting", style="Accent.TButton", command=self.start_sorting)
         start.pack(side="right")
-        if not queue_ready or not valid_mapping:
+        if not queue_ready or not valid_mapping or result.systemic_error:
             start.configure(state="disabled")
 
     def _show_details(self, title: str, values: list[str]) -> None:
@@ -566,24 +593,29 @@ class IntakeUI:
         ttk.Button(dialog, text="Close", command=dialog.destroy).pack(anchor="e", padx=22, pady=(0, 18))
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
 
-    def _repair_queue(self) -> None:
-        if not messagebox.askyesno(
-            APP_TITLE,
-            "Repair Intake Queue will validate direct JPEG files in intake/unsorted and register valid files as one recovered batch. Original source paths and historical batch ordering cannot be recovered. Continue?",
-            parent=self.root,
-        ):
+    def _repair_queue(self):
+        if not messagebox.askyesno(APP_TITLE,
+            'Rebuild assigns NEW UUIDs and hashes to valid direct unsorted/class JPEGs. Previous UUIDs, original source paths, import times and batch history may be lost. Physical filenames are preserved. Historical sequence allocations may be unrecoverable. Continue?', parent=self.root):
             return
-        try:
-            self.manifest, omitted = repair_manifest(self.store, self.unsorted)
-            self.manifest_error = None
-        except Exception as error:
-            messagebox.showerror(APP_TITLE, f"The Intake queue could not be repaired:\n\n{error}", parent=self.root)
-            return
-        message = f"Queue repaired with {len(self.manifest.items)} valid image(s)."
-        if omitted:
-            message += f"\n\n{len(omitted)} invalid JPEG file(s) were omitted:\n" + "\n".join(omitted)
-        messagebox.showinfo(APP_TITLE, message, parent=self.root)
-        self.show_landing()
+        shell = self._screen('Rebuilding Tracking Records', 'Previous identities cannot be recovered')
+        status = tk.StringVar(value='Scanning project…')
+        ttk.Label(shell, textvariable=status, wraplength=800).pack(pady=150)
+        self.cancel_event = threading.Event()
+        ttk.Button(shell, text='Cancel', command=self.cancel_event.set).pack()
+        def work(report):
+            return repair_manifest(self.store, self.unsorted, self.cancel_event, report)
+        def done(result, error):
+            if error:
+                messagebox.showerror(APP_TITLE, f'Rebuild did not complete.\n\n{error}', parent=self.root)
+            else:
+                self.manifest, omitted = result
+                invalid = self.manifest.batches[0]['invalid']
+                summary = f'Registered: {len(self.manifest.images)}; omitted: {len(omitted)}; invalid: {invalid}; warnings: {len(omitted) - invalid}. Original provenance/history is unknown. Run Home Refresh to audit unregistered files outside rebuild locations.'
+                self.app.refresh_project_record(self.project)
+                self._enter_tracking(lambda: self._show_details('Rebuild Results', [summary, *omitted]))
+                return
+            self._enter_tracking()
+        self._run_worker(work, done, lambda value: status.set(str(value)))
 
     def _change_mapping(self, key: str, selection: str) -> None:
         if self.mapping_error:
@@ -693,12 +725,13 @@ class IntakeUI:
             if not validate():
                 return
             try:
-                action(value.get())
+                action_result = action(value.get())
             except Exception as error:
                 messagebox.showerror(APP_TITLE, str(error), parent=dialog)
                 return
             dialog.destroy()
-            self.show_landing()
+            if action_result is not False:
+                self.show_landing()
 
         confirm.configure(command=submit)
         value.trace_add("write", validate)
@@ -719,26 +752,22 @@ class IntakeUI:
         if not old_name:
             return
 
-        def perform(new_name: str) -> None:
-            rename_class(self.sorted_folder, old_name, new_name)
-            changed = False
-            for key, value in list(self.mappings.items()):
-                if value.casefold() == old_name.casefold():
-                    self.mappings[key] = new_name
-                    changed = True
-            if changed:
-                try:
-                    self.store.save_mappings(self.mappings)
-                except Exception:
-                    # Restore the physical folder so mapping and disk never diverge
-                    # due to a private-state persistence failure.
-                    rename_class(self.sorted_folder, new_name, old_name)
-                    for key, value in list(self.mappings.items()):
-                        if value.casefold() == new_name.casefold():
-                            self.mappings[key] = old_name
-                    raise
+        def perform(new_name):
+            self.root.after_idle(lambda: self._rename_class_worker(old_name, new_name))
+            return False
+        self._class_name_dialog('Rename Class', old_name, perform)
 
-        self._class_name_dialog("Rename Class", old_name, perform)
+    def _rename_class_worker(self, old_name, new_name):
+        shell = self._screen('Renaming class', f'{old_name} → {new_name}')
+        ttk.Label(shell, text='Updating tracked paths and class mappings…').pack(pady=180)
+        def work(report):
+            return rename_class(self.sorted_folder, old_name, new_name, self.store)
+        def done(result, error):
+            if error:
+                messagebox.showerror(APP_TITLE, f'Class rename did not complete.\n\n{error}', parent=self.root)
+            self.app.refresh_project_record(self.project)
+            self._enter_tracking()
+        self._run_worker(work, done)
 
     def _delete_selected_class(self) -> None:
         if self.mapping_error:
@@ -748,8 +777,21 @@ class IntakeUI:
         if not name:
             return
         folder = self.sorted_folder / name
-        direct_jpegs, total_files = class_contents(folder)
-        if total_files == 0 and not any(folder.iterdir()):
+        shell = self._screen('Reviewing class contents', str(folder))
+        ttk.Label(shell, text='Counting files before confirmation…').pack(pady=180)
+        def work(report):
+            return class_contents(folder)
+        def done(result, error):
+            self.show_landing()
+            if error:
+                messagebox.showerror(APP_TITLE, f'Class contents could not be read: {error}', parent=self.root)
+            else:
+                self._confirm_class_delete(name, *result)
+        self._run_worker(work, done)
+
+    def _confirm_class_delete(self, name, direct_jpegs, total_files):
+        folder = self.sorted_folder / name
+        if total_files == 0:
             if not messagebox.askyesno(APP_TITLE, f"Send the empty class '{name}' to the Windows Recycle Bin?", parent=self.root):
                 return
         else:
@@ -774,30 +816,16 @@ class IntakeUI:
             return
         self._perform_delete(name)
 
-    def _perform_delete(self, name: str) -> None:
-        old_mapping = dict(self.mappings)
-
-        def work(_report: Callable[[Any], None]) -> None:
-            recycle_class(self.sorted_folder, name)
-
-        def done(_result: Any, error: Exception | None) -> None:
+    def _perform_delete(self, name):
+        shell = self._screen('Recycling class', str(self.sorted_folder / name))
+        ttk.Label(shell, text='Recycling the folder and updating tracking records…').pack(pady=180)
+        def work(report):
+            recycle_class(self.sorted_folder, name, self.store)
+        def done(result, error):
             if error:
-                messagebox.showerror(APP_TITLE, f"The class could not be recycled. Nothing was deleted permanently.\n\n{error}", parent=self.root)
-                self.show_landing()
-                return
-            self.mappings = {key: value for key, value in self.mappings.items() if value.casefold() != name.casefold()}
-            try:
-                self.store.save_mappings(self.mappings)
-            except Exception as mapping_error:
-                # The folder has already been recycled. Do not claim complete
-                # success; retain the old in-memory mapping so recovery is explicit.
-                self.mappings = old_mapping
-                messagebox.showerror(APP_TITLE, f"The class was recycled, but its mapping could not be updated:\n\n{mapping_error}", parent=self.root)
+                messagebox.showerror(APP_TITLE, f'Class recycling did not complete. Return to Intake for recovery.\n\n{error}', parent=self.root)
             self.app.refresh_project_record(self.project)
-            self.show_landing()
-
-        shell = self._screen("Recycling class", str(self.sorted_folder / name))
-        ttk.Label(shell, text="Sending the class and all contents to the Windows Recycle Bin…", font=(FONT, 14, "bold")).pack(pady=180)
+            self._enter_tracking()
         self._run_worker(work, done)
 
     def start_sorting(self) -> None:
@@ -836,6 +864,7 @@ class IntakeUI:
         toolbar.pack(fill="x", pady=(0, 10))
         ttk.Button(toolbar, text="←  Back to Project", command=self._leave_sorting).pack(side="left")
         ttk.Button(toolbar, text="Open Image Externally", command=self._open_current_external).pack(side="right")
+        ttk.Button(toolbar, text="Image Details", command=self._show_image_details).pack(side="right", padx=6)
         ttk.Button(toolbar, text="Skip", command=self._skip_current).pack(side="right", padx=8)
         undo = ttk.Button(toolbar, text="Undo", command=self._undo)
         undo.pack(side="right")
@@ -973,9 +1002,10 @@ class IntakeUI:
                         self.show_sorting()
                     return
                 messagebox.showerror(APP_TITLE, f"The image could not be classified:\n\n{error}", parent=self.root)
-                # If all mapped folders disappeared, the next render safely exits.
-                self.show_sorting()
+                self._enter_tracking()
                 return
+            if record and record.renamed:
+                messagebox.showinfo(APP_TITLE, f"Occupied destination: new sequence filename {record.moved_path.name}.", parent=self.root)
             self.undo_history.append(record)  # type: ignore[arg-type]
             self.session_counts[class_name] += 1
             self.app.refresh_project_record(self.project)
@@ -983,15 +1013,20 @@ class IntakeUI:
 
         self._run_worker(work, done)
 
-    def _skip_current(self) -> None:
+    def _skip_current(self):
         if self.sorting_busy or self.manifest is None:
             return
-        try:
+        self.sorting_busy = True
+        def work(report):
             skip_item(self.store, self.manifest, self.current_item)
-        except Exception as error:
-            messagebox.showerror(APP_TITLE, f"The queue order could not be saved:\n\n{error}", parent=self.root)
-            return
-        self.show_sorting()
+        def done(result, error):
+            self.sorting_busy = False
+            if error:
+                messagebox.showerror(APP_TITLE, f'Queue update failed: {error}', parent=self.root)
+                self._enter_tracking()
+            else:
+                self.show_sorting()
+        self._run_worker(work, done)
 
     def _undo(self) -> None:
         if self.sorting_busy or not self.undo_history or self.manifest is None:
@@ -1015,6 +1050,40 @@ class IntakeUI:
             self.show_sorting()
 
         self._run_worker(work, done)
+
+    def _show_image_details(self):
+        if not getattr(self, 'current_item', None):
+            return
+        dialog = self._dialog('Image Details', 820, 630)
+        dialog.resizable(True, True)
+        dialog.minsize(580, 420)
+        self.app.app_state = 'image_details'
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill='both', expand=True)
+        text = tk.Text(body, wrap='word', bg=SURFACE_ALT, fg=TEXT, relief='flat', padx=12, pady=12)
+        scrollbar = ttk.Scrollbar(body, command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right', fill='y')
+        text.pack(fill='both', expand=True)
+        text.insert('1.0', '\n\n'.join(f'{label}\n{value}' for label, value in image_details(self.current_item)))
+        text.configure(state='disabled')
+        row = ttk.Frame(dialog, padding=12)
+        row.pack(fill='x')
+        def copy(value):
+            try:
+                dialog.clipboard_clear()
+                dialog.clipboard_append(value)
+            except tk.TclError as error:
+                messagebox.showerror(APP_TITLE, f'Could not copy value: {error}', parent=dialog)
+        def close():
+            self.app.app_state = 'intake_sorting'
+            dialog.destroy()
+        ttk.Button(row, text='Copy UUID', command=lambda: copy(self.current_item.image_id)).pack(side='left')
+        ttk.Button(row, text='Copy SHA-256', command=lambda: copy(self.current_item.sha256)).pack(side='left', padx=8)
+        ttk.Button(row, text='Close', command=close).pack(side='right')
+        dialog.protocol('WM_DELETE_WINDOW', close)
+        dialog.bind('<Escape>', lambda event: close())
+        text.focus_set()
 
     def _open_current_external(self) -> None:
         try:
@@ -1074,7 +1143,7 @@ class IntakeUI:
         loading.pack(pady=190)
 
         def work(_report: Callable[[Any], None]) -> Any:
-            return review_dataset(self.sorted_folder, self.mappings)
+            return review_dataset(self.sorted_folder, self.mappings, self.manifest)
 
         def done(result: Any, error: Exception | None) -> None:
             if error:
@@ -1095,9 +1164,13 @@ class IntakeUI:
         ttk.Button(toolbar, text="Open sorted in File Explorer", command=lambda: self._open_folder(self.sorted_folder)).pack(side="right", padx=8)
         summary = tk.Frame(shell, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         summary.pack(fill="x", pady=(0, 10))
-        tk.Label(summary, text=f"{result.total_jpegs} total direct JPEG image{'s' if result.total_jpegs != 1 else ''}", bg=SURFACE, fg=TEXT, font=(FONT, 17, "bold")).pack(anchor="w", padx=16, pady=14)
+        tk.Label(summary, text=f"{result.total_jpegs} managed direct JPEG image{'s' if result.total_jpegs != 1 else ''}", bg=SURFACE, fg=TEXT, font=(FONT, 17, "bold")).pack(anchor="w", padx=16, pady=14)
         if result.nested_folder_count:
             tk.Label(summary, text=f"Warning: {result.nested_folder_count} nested folder(s) are ignored. Only direct JPEG files count.", bg=SURFACE, fg=DANGER).pack(anchor="w", padx=16, pady=(0, 12))
+        if result.unregistered:
+            ttk.Button(shell, text=f"{len(result.unregistered)} unregistered JPEGs — locations", command=lambda: self._show_details("Unregistered JPEGs", result.unregistered)).pack(anchor="w", pady=6)
+        if result.invalid:
+            ttk.Button(shell, text=f"{len(result.invalid)} invalid files — locations", command=lambda: self._show_details("Invalid JPEGs", result.invalid)).pack(anchor="w", pady=6)
         scroll_body = self._scrollable(shell)
         list_frame = tk.Frame(scroll_body, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         list_frame.pack(fill="both", expand=True)
@@ -1108,7 +1181,7 @@ class IntakeUI:
             row.pack(fill="x", padx=12, pady=(10, 0))
             tk.Label(row, text=item.name, bg=SURFACE_ALT, fg=TEXT, font=(FONT, 11, "bold"), anchor="w").pack(side="left", padx=12, pady=10)
             ttk.Button(row, text="Open in Explorer", command=lambda path=item.path: self._open_folder(path)).pack(side="right", padx=8, pady=6)
-            tk.Label(row, text=f"{item.direct_jpegs} JPEGs", bg=SURFACE_ALT, fg=MUTED).pack(side="right", padx=10)
+            tk.Label(row, text=f"{item.direct_jpegs} managed / {len(item.unregistered)} unregistered", bg=SURFACE_ALT, fg=MUTED).pack(side="right", padx=10)
 
     def _open_folder(self, path: Path) -> None:
         try:
