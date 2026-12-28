@@ -18,6 +18,7 @@ State lives at `%LOCALAPPDATA%/OutdoorVisionCV/intake/<project_id>/manifest.json
 | --- | --- |
 | `ImageStore(project_id, app_data_dir)` | Access the existing private project store; no automatic adoption of files. |
 | `open_tracking(store, project_root)` | Validate/load, initialize only a demonstrably image-empty project, and recover interrupted work. Run in a worker. |
+| `store.inspect_manifest()` | Non-mutating detached browser inspection; pending/untrusted state requires explicit Intake recovery. |
 | `store.load_manifest()` | Obtain validated records; may restore a validated compatible backup. Check pending intent before mutation. |
 | `discover_source(..., store=store)` / `copy_discovery(...)` | Preview, then confirmed normal import. Preview never commits names, UUIDs, or hashes. |
 | `classify_item(...)`, `undo_classification(...)`, `skip_item(...)` | Identity-preserving Intake queue operations. |
@@ -64,3 +65,5 @@ The tests use isolated temporary projects/app-data roots and mocked class recycl
 The optional benchmark creates disposable JPEG fixtures, measures JSON load/save, Skip, classification, and complete Refresh, and verifies the final managed total. It does not use the user's library. Local results are recorded in [identity_benchmark_results.json](identity_benchmark_results.json): approximately 2 seconds for classification and 9.5 seconds for complete Refresh at 10,000 records. These are metadata/workflow measurements using small fixtures, not import throughput for full-size camera images.
 
 For review, launch `gui/run_outdoor_vision_cv.bat`; it prefers the project's `.venv` when available. Create a new project and import a small mixed `.jpg`/`.jpeg` folder. Check sequence names and Image Details, sort and Undo, rename a class, then move one image within the project and run Home Refresh. Add a manual JPEG to see the separate unregistered warning. Existing schema-v1 projects stay unchanged and require re-import into a new project to use the new registry.
+
+Master Dataset now provides shared sorted-image browsing and per-image class moves/recycling. See [MASTER_DATASET.md](MASTER_DATASET.md) for its workflow and recovery behavior.

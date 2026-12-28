@@ -77,6 +77,24 @@ See the [image tracking integration guide](../docs/IMAGE_TRACKING.md) for storag
 service APIs, and development verification. MegaDetector and bounding boxes are
 not included in this release.
 
+## Master Dataset Use
+
+1. Open a project and choose **Master Dataset**, or select **Review Master Dataset**
+   from Intake. Both open the same managed dataset browser.
+2. Click a class to browse tracked JPEGs in pages of 50, with up to five columns.
+   Unregistered files, invalid images, and missing paths are reported separately.
+3. Click a thumbnail to view it. Use Previous/Next or left/right arrow keys to
+   browse the class; Back to Class restores the gallery page and position.
+4. Use **Image Details** for stored identity/provenance and UUID/hash copy actions.
+5. Use **Move to Class** for one image, or **Recycle Image** after its required
+   warning/confirmation. Master Dataset has no app Undo or bulk actions.
+6. Browser Refresh only reloads the view. Home Refresh remains the reconciliation
+   boundary. Windows restoration of a recycled file does not restore its tracking
+   identity; it will be unregistered.
+
+See the [Master Dataset guide](../docs/MASTER_DATASET.md) for navigation, recovery,
+implementation details, and verification commands.
+
 ## Legacy JPEG Sorter Use
 
 1. Select the source folder containing `.jpg` or `.jpeg` files.
