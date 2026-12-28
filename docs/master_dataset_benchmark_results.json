@@ -1,0 +1,13 @@
+{
+  "images": 10000,
+  "fixture": "120x80 JPEGs; isolated temporary library; Python 3.12 and native Tk on Windows",
+  "summary_seconds": 3.915,
+  "gallery_page_seconds": 4.015,
+  "next_page_seconds": 1.159,
+  "single_image_seconds": 0.526,
+  "page_cells": 50,
+  "columns": 5,
+  "cache_items_after_two_pages": 100,
+  "cache_payload_bytes_after_two_pages": 2880000,
+  "notes": "The timed gallery/viewer steps include preview loading. Cache payload is retained Pillow RGB data, not whole-process peak memory or transient decoder allocations. Timings depend on image dimensions and system load."
+}

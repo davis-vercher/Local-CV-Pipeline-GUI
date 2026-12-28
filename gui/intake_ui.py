@@ -16,7 +16,6 @@ from PIL import Image, ImageOps, ImageTk
 from app_models import ProjectRecord
 from image_models import UnsupportedManifest
 from image_tracking import open_tracking
-from intake_services import image_details
 from intake_services import (
     ClassificationRecord,
     DiscoveryResult,
@@ -38,7 +37,6 @@ from intake_services import (
     rename_class,
     repair_manifest,
     require_destination_space,
-    review_dataset,
     skip_item,
     undo_classification,
     validate_class_name,
@@ -1052,38 +1050,9 @@ class IntakeUI:
         self._run_worker(work, done)
 
     def _show_image_details(self):
-        if not getattr(self, 'current_item', None):
-            return
-        dialog = self._dialog('Image Details', 820, 630)
-        dialog.resizable(True, True)
-        dialog.minsize(580, 420)
-        self.app.app_state = 'image_details'
-        body = ttk.Frame(dialog, padding=16)
-        body.pack(fill='both', expand=True)
-        text = tk.Text(body, wrap='word', bg=SURFACE_ALT, fg=TEXT, relief='flat', padx=12, pady=12)
-        scrollbar = ttk.Scrollbar(body, command=text.yview)
-        text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side='right', fill='y')
-        text.pack(fill='both', expand=True)
-        text.insert('1.0', '\n\n'.join(f'{label}\n{value}' for label, value in image_details(self.current_item)))
-        text.configure(state='disabled')
-        row = ttk.Frame(dialog, padding=12)
-        row.pack(fill='x')
-        def copy(value):
-            try:
-                dialog.clipboard_clear()
-                dialog.clipboard_append(value)
-            except tk.TclError as error:
-                messagebox.showerror(APP_TITLE, f'Could not copy value: {error}', parent=dialog)
-        def close():
-            self.app.app_state = 'intake_sorting'
-            dialog.destroy()
-        ttk.Button(row, text='Copy UUID', command=lambda: copy(self.current_item.image_id)).pack(side='left')
-        ttk.Button(row, text='Copy SHA-256', command=lambda: copy(self.current_item.sha256)).pack(side='left', padx=8)
-        ttk.Button(row, text='Close', command=close).pack(side='right')
-        dialog.protocol('WM_DELETE_WINDOW', close)
-        dialog.bind('<Escape>', lambda event: close())
-        text.focus_set()
+        if getattr(self, 'current_item', None):
+            from image_details_ui import show_image_details
+            return show_image_details(self.app, self.current_item)
 
     def _open_current_external(self) -> None:
         try:
@@ -1135,53 +1104,25 @@ class IntakeUI:
         self.app.refresh_project_record(self.project)
         self.app.show_project_tools(self.project)
 
-    def show_review(self) -> None:
-        self.app.app_state = "intake_review_loading"
-        shell = self._screen("Review Master Dataset", str(self.sorted_folder))
-        ttk.Button(shell, text="←  Back to Intake", command=self.show_landing).pack(anchor="w")
-        loading = ttk.Label(shell, text="Counting direct JPEG files…", font=(FONT, 14, "bold"))
-        loading.pack(pady=190)
+    def show_review(self):
+        if self.worker_active:
+            return
+        self.dataset_return_view = self.app.app_state
+        self.app._open_master_dataset(self.project, origin='intake')
 
-        def work(_report: Callable[[Any], None]) -> Any:
-            return review_dataset(self.sorted_folder, self.mappings, self.manifest)
-
-        def done(result: Any, error: Exception | None) -> None:
-            if error:
-                messagebox.showerror(APP_TITLE, f"The master dataset could not be reviewed:\n\n{error}", parent=self.root)
-                self.show_landing()
-                return
-            self._render_review(result)
-
-        self._run_worker(work, done)
-
-    def _render_review(self, result: Any) -> None:
-        self.app.app_state = "intake_review"
-        shell = self._screen("Review Master Dataset", str(self.sorted_folder))
-        toolbar = ttk.Frame(shell)
-        toolbar.pack(fill="x", pady=(0, 12))
-        ttk.Button(toolbar, text="←  Back to Intake", command=self.show_landing).pack(side="left")
-        ttk.Button(toolbar, text="Refresh", command=self.show_review).pack(side="right")
-        ttk.Button(toolbar, text="Open sorted in File Explorer", command=lambda: self._open_folder(self.sorted_folder)).pack(side="right", padx=8)
-        summary = tk.Frame(shell, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        summary.pack(fill="x", pady=(0, 10))
-        tk.Label(summary, text=f"{result.total_jpegs} managed direct JPEG image{'s' if result.total_jpegs != 1 else ''}", bg=SURFACE, fg=TEXT, font=(FONT, 17, "bold")).pack(anchor="w", padx=16, pady=14)
-        if result.nested_folder_count:
-            tk.Label(summary, text=f"Warning: {result.nested_folder_count} nested folder(s) are ignored. Only direct JPEG files count.", bg=SURFACE, fg=DANGER).pack(anchor="w", padx=16, pady=(0, 12))
-        if result.unregistered:
-            ttk.Button(shell, text=f"{len(result.unregistered)} unregistered JPEGs — locations", command=lambda: self._show_details("Unregistered JPEGs", result.unregistered)).pack(anchor="w", pady=6)
-        if result.invalid:
-            ttk.Button(shell, text=f"{len(result.invalid)} invalid files — locations", command=lambda: self._show_details("Invalid JPEGs", result.invalid)).pack(anchor="w", pady=6)
-        scroll_body = self._scrollable(shell)
-        list_frame = tk.Frame(scroll_body, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        list_frame.pack(fill="both", expand=True)
-        if not result.classes:
-            tk.Label(list_frame, text="No class folders yet.", bg=SURFACE, fg=MUTED).pack(pady=80)
-        for item in result.classes:
-            row = tk.Frame(list_frame, bg=SURFACE_ALT)
-            row.pack(fill="x", padx=12, pady=(10, 0))
-            tk.Label(row, text=item.name, bg=SURFACE_ALT, fg=TEXT, font=(FONT, 11, "bold"), anchor="w").pack(side="left", padx=12, pady=10)
-            ttk.Button(row, text="Open in Explorer", command=lambda path=item.path: self._open_folder(path)).pack(side="right", padx=8, pady=6)
-            tk.Label(row, text=f"{item.direct_jpegs} managed / {len(item.unregistered)} unregistered", bg=SURFACE_ALT, fg=MUTED).pack(side="right", padx=10)
+    def resume_from_dataset(self):
+        original = getattr(self, 'dataset_return_view', 'intake_landing')
+        def ready():
+            valid = self.manifest.by_id() if self.manifest else {}
+            kept = [record for record in self.undo_history if record.item.image_id in valid
+                    and valid[record.item.image_id].current_relative_path == record.moved_relative_path]
+            dropped = len(self.undo_history) - len(kept)
+            self.undo_history = kept
+            if original == 'intake_complete' and self.manifest and not active_queue(self.manifest, self.unsorted):
+                self.show_completion()
+            if dropped:
+                messagebox.showinfo(APP_TITLE, f'{dropped} Intake Undo entry/entries no longer apply because those images changed in Master Dataset.', parent=self.root)
+        self._enter_tracking(ready)
 
     def _open_folder(self, path: Path) -> None:
         try:

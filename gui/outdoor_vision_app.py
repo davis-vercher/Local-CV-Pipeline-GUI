@@ -80,6 +80,7 @@ class OutdoorVisionApp:
         self.resize_job: str | None = None
         self.active_dialog: tk.Toplevel | None = None
         self.intake_ui = None
+        self.dataset_ui = None
         self.stats_refresh_running = False
         self.stats_refresh_pending = False
         self.refresh_cancel = None
@@ -178,6 +179,9 @@ class OutdoorVisionApp:
         )
 
     def _clear_root(self) -> None:
+        if self.resize_job is not None:
+            self.root.after_cancel(self.resize_job)
+            self.resize_job = None
         for child in self.root.winfo_children():
             child.destroy()
 
@@ -708,6 +712,8 @@ class OutdoorVisionApp:
 
     def show_project_tools(self, project: ProjectRecord) -> None:
         """Show the reusable project workspace and its available tool cards."""
+        if self.dataset_ui and not self.dataset_ui.confirm_close():
+            return
 
         self._dispose_intake()
         self.app_state = "project_tools"
@@ -719,37 +725,61 @@ class OutdoorVisionApp:
         ttk.Label(shell, text=project.path, foreground=MUTED).pack(anchor="w")
         ttk.Label(shell, text="Project Tools", font=(FONT, 14, "bold")).pack(anchor="w", pady=(30, 10))
 
-        card = tk.Frame(
-            shell,
-            bg=SURFACE,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            cursor="hand2",
-            height=150,
-            takefocus=True,
-        )
-        card.pack(fill="x")
+        for title, description, command in (
+            ('Intake', 'Import JPEG images into the project, create classes, and sort images into the master dataset.', lambda: self._open_intake(project)),
+            ('Master Dataset', 'Browse sorted classes, inspect images, and manage the master dataset.', lambda: self._open_master_dataset(project)),
+        ):
+            self._tool_card(shell, title, description, command)
+
+    def _tool_card(self, parent, title, description, command):
+        card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
+                        cursor='hand2', height=150, takefocus=True)
+        card.pack(fill='x', pady=(0, 12))
         card.pack_propagate(False)
-        title = tk.Label(card, text="Intake", bg=SURFACE, fg=TEXT, font=(FONT, 17, "bold"), anchor="w", cursor="hand2")
-        title.pack(fill="x", padx=22, pady=(27, 7))
-        description = tk.Label(
-            card,
-            text="Import JPEG images into the project, create classes, and sort images into the master dataset.",
-            bg=SURFACE,
-            fg=MUTED,
-            font=(FONT, 10),
-            anchor="w",
-            cursor="hand2",
-        )
-        description.pack(fill="x", padx=22)
-        for widget in (card, title, description):
-            widget.bind("<Button-1>", lambda _event, p=project: self._open_intake(p))
-        card.bind("<Return>", lambda _event, p=project: self._open_intake(p))
-        card.bind("<space>", lambda _event, p=project: self._open_intake(p))
-        card.bind("<FocusIn>", lambda _event: card.configure(highlightbackground=ACCENT, highlightthickness=2))
-        card.bind("<FocusOut>", lambda _event: card.configure(highlightbackground=BORDER, highlightthickness=1))
+        name = tk.Label(card, text=title, bg=SURFACE, fg=TEXT, font=(FONT, 17, 'bold'), anchor='w', cursor='hand2')
+        name.pack(fill='x', padx=22, pady=(27, 7))
+        detail = tk.Label(card, text=description, bg=SURFACE, fg=MUTED, font=(FONT, 10), anchor='w', cursor='hand2', wraplength=790, justify='left')
+        detail.pack(fill='x', padx=22)
+        for widget in (card, name, detail):
+            widget.bind('<Button-1>', lambda event: command())
+        card.bind('<Return>', lambda event: command())
+        card.bind('<space>', lambda event: command())
+        card.bind('<FocusIn>', lambda event: card.configure(highlightbackground=ACCENT, highlightthickness=2))
+        card.bind('<FocusOut>', lambda event: card.configure(highlightbackground=BORDER, highlightthickness=1))
+
+    def _open_master_dataset(self, project, origin='tools'):
+        if self.dataset_ui and not self.dataset_ui.confirm_close():
+            return
+        if self.intake_ui and self.intake_ui.worker_active:
+            messagebox.showinfo(APP_TITLE, 'Please wait for Intake to finish its current operation.', parent=self.root)
+            return
+        from master_dataset_ui import MasterDatasetUI
+        self._dispose_dataset()
+        if origin == 'intake' and self.intake_ui:
+            self.intake_ui._clear()  # Suspend view callbacks; preserve its session/Undo data.
+        else:
+            self._dispose_intake()
+        self.dataset_ui = MasterDatasetUI(self, project, origin)
+
+    def _dispose_dataset(self):
+        if self.dataset_ui:
+            self.dataset_ui.dispose()
+        self.dataset_ui = None
+
+    def _return_from_dataset(self, project):
+        browser = self.dataset_ui
+        if not browser or not browser.confirm_close():
+            return
+        origin = browser.origin
+        self._dispose_dataset()
+        if origin == 'intake' and self.intake_ui:
+            self.intake_ui.resume_from_dataset()
+        else:
+            self.show_project_tools(project)
 
     def _open_intake(self, project: ProjectRecord) -> None:
+        if self.dataset_ui and not self.dataset_ui.confirm_close():
+            return
         try:
             from intake_ui import IntakeUI
 
@@ -761,12 +791,15 @@ class OutdoorVisionApp:
             self.show_project_tools(project)
 
     def _dispose_intake(self) -> None:
+        self._dispose_dataset()
         controller = self.intake_ui
         if controller is not None:
             controller.dispose()
         self.intake_ui = None
 
     def _return_home(self) -> None:
+        if self.dataset_ui and not self.dataset_ui.confirm_close():
+            return
         self._build_home()
         self._refresh_statistics(audit=False, notify=False)
 
@@ -884,6 +917,8 @@ class OutdoorVisionApp:
         return dialog
 
     def _close(self) -> None:
+        if self.dataset_ui and not self.dataset_ui.confirm_close():
+            return
         if self.refresh_cancel is not None:
             self.refresh_cancel.set()
             messagebox.showinfo(APP_TITLE, "Cancelling Refresh. Close the app after it finishes.", parent=self.root)

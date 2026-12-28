@@ -130,6 +130,9 @@ class IntakeUISmokeTests(unittest.TestCase):
                 self.assertIsNone(app.refresh_cancel)
                 self.assertEqual(app.state.projects[0].total_images, 1)
             finally:
+                app._dispose_intake()
+                for job in root.tk.call('after', 'info'):
+                    root.after_cancel(job)
                 root.destroy()
 
 

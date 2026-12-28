@@ -420,30 +420,11 @@ def repair_manifest(store, unsorted, cancel=None, progress=None):
 
 
 def review_dataset(sorted_folder, mappings, manifest=None):
-    classes = discover_classes(sorted_folder)
-    mapped_order = [mappings[k] for k in '0123456789' if mappings.get(k) in classes]
-    ordered = mapped_order + [name for name in classes if name.casefold() not in {v.casefold() for v in mapped_order}]
-    known = {image.current_relative_path.casefold() for image in manifest.images} if manifest else set()
-    root = sorted_folder.parents[1]
-    results = []
-    for name in ordered:
-        folder = _safe_direct_class(sorted_folder, name)
-        managed, nested, unknown, invalid = 0, 0, [], []
-        for path in folder.iterdir():
-            if _is_reparse(path):
-                continue
-            if path.is_dir():
-                nested += 1
-            elif path.suffix.casefold() in JPEG_SUFFIXES:
-                relative = path.relative_to(root).as_posix()
-                if relative.casefold() in known:
-                    managed += 1
-                elif verify_jpeg(path):
-                    unknown.append(relative)
-                else:
-                    invalid.append(relative)
-        results.append(ReviewClass(name, managed, folder, nested, unknown, invalid))
-    return ReviewResult(results)
+    """Compatibility adapter over the shared non-mutating class scanner."""
+    from master_dataset_services import scan_classes
+    classes = scan_classes(sorted_folder.parents[1], manifest, mappings)
+    return ReviewResult([ReviewClass(c.name, c.direct_jpegs, c.path, c.nested_folder_count,
+                                    list(c.unregistered), list(c.invalid)) for c in classes])
 
 
 def _latest_item(manifest, requested):

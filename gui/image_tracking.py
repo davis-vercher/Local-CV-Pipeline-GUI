@@ -226,9 +226,17 @@ def _journal_operation(store, root, before, after, kind, source, target=None, te
                 src = safe_path(root, source)
                 dst = safe_path(root, target)
                 tmp = safe_path(root, temporary) if temporary else None
+                def verify_identity(path):
+                    info = path.stat()
+                    if [info.st_dev, info.st_ino] != pending['file_identity']:
+                        raise ManifestError('Rollback path belongs to a different file. Recovery is required; no unrelated file was moved.')
+                if src.exists():
+                    verify_identity(src)
                 if tmp and tmp.exists() and not src.exists():
+                    verify_identity(tmp)
                     move_exclusive(tmp, src)
                 elif dst.exists() and (not src.exists() or str(src).casefold() == str(dst).casefold()):
+                    verify_identity(dst)
                     if temporary and str(src).casefold() == str(dst).casefold():
                         move_exclusive(dst, tmp)
                         move_exclusive(tmp, src)
@@ -249,7 +257,15 @@ def _journal_operation(store, root, before, after, kind, source, target=None, te
     return after
 
 
-def move_image(store, root, image_id, expected_path, destination_folder, queue_front=False):
+def _assert_observation(path, expected):
+    if expected is not None:
+        info = path.stat()
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != expected:
+            raise ManifestError('The selected file changed before the operation. Refresh the gallery.')
+
+
+def move_image(store, root, image_id, expected_path, destination_folder, queue_front=False,
+               expected_observation=None, expected_destination_identity=None):
     with store.operation_lock:
         state = ready_state(store, root)
         image = state.by_id().get(image_id)
@@ -271,8 +287,16 @@ def move_image(store, root, image_id, expected_path, destination_folder, queue_f
         after.queue = [key for key in after.queue if key != image_id]
         if moved.lifecycle_state == 'unsorted':
             after.queue.insert(0 if queue_front else len(after.queue), image_id)
-        result = _journal_operation(store, root, state, after, 'move', expected_path, target,
-                                   action=lambda: move_exclusive(source, safe_path(root, target)))
+        def action():
+            current_source = safe_path(root, expected_path)
+            _assert_observation(current_source, expected_observation)
+            target_path = safe_path(root, target)
+            if expected_destination_identity:
+                info = target_path.parent.stat()
+                if (info.st_dev, info.st_ino) != tuple(expected_destination_identity):
+                    raise ManifestError('The destination class changed before moving. Refresh the gallery.')
+            move_exclusive(current_source, target_path)
+        result = _journal_operation(store, root, state, after, 'move', expected_path, target, action=action)
         return result, renamed
 
 
@@ -319,3 +343,24 @@ def change_class(store, root, old_name, new_name=None, recycle=None):
                 move_exclusive(src, safe_path(root, target))
         return _journal_operation(store, root, before, after, 'rename', source, target, temporary,
                                   (mappings_before, mappings_after), action)
+
+
+def recycle_image(store, root, image_id, expected_path, recycle, expected_observation=None):
+    """Journal recycling of exactly one managed file; caller confirms with the user."""
+    with store.operation_lock:
+        before = ready_state(store, root)
+        image = before.by_id().get(image_id)
+        if not image or image.current_relative_path != expected_path:
+            raise ManifestError('The selected image changed. Refresh the gallery before recycling.')
+        source = safe_path(root, expected_path)
+        if not source.is_file():
+            raise ManifestError(f'The selected image is missing: {source}')
+        after = deepcopy(before)
+        after.images = [i for i in after.images if i.image_id != image_id]
+        after.queue = [key for key in after.queue if key != image_id]
+        def action():
+            _assert_observation(safe_path(root, expected_path), expected_observation)
+            recycle(str(source))
+            if source.exists():
+                raise OSError('The image still exists after recycling.')
+        return _journal_operation(store, root, before, after, 'recycle', expected_path, action=action)

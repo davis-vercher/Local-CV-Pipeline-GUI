@@ -123,6 +123,26 @@ class ImageStore:
                 raise ManifestError(f'The tracking backup could not be repaired. Resolve the storage error before continuing: {error}') from error
             return state
 
+    def inspect_manifest(self):
+        """Detached, non-mutating browser read. Recovery belongs to Intake."""
+        with self.operation_lock:
+            try:
+                state = self._read(self.manifest_path)
+                if state.pending_operation:
+                    raise ManifestError('An interrupted operation needs recovery. Open Intake to continue.')
+                # Do not erase the last recovery evidence after a failed final save.
+                try:
+                    backup = self._read(self.backup_path)
+                except (OSError, ValueError, TypeError, KeyError, ManifestError):
+                    backup = None
+                if backup and backup.pending_operation:
+                    raise ManifestError('A backup contains an interrupted operation. Open Intake for recovery.')
+                return state
+            except UnsupportedManifest:
+                raise
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                raise ManifestError(f'Tracking records cannot be inspected. Open Intake for recovery.\n{error}') from error
+
     def initialize(self):
         with self.operation_lock:
             if self.manifest_path.exists() or self.backup_path.exists():
