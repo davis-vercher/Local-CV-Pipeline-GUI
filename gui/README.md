@@ -74,8 +74,8 @@ new project and import copies through Intake to use durable identity. Unsupporte
 newer tracking versions are never overwritten by this version.
 
 See the [image tracking integration guide](../docs/IMAGE_TRACKING.md) for storage, recovery,
-service APIs, and development verification. MegaDetector and bounding boxes are
-not included in this release.
+service APIs, and development verification. Manual bounding boxes are available in
+Annotations. MegaDetector is not included in this release.
 
 ## Master Dataset Use
 
@@ -94,6 +94,20 @@ not included in this release.
 
 See the [Master Dataset guide](../docs/MASTER_DATASET.md) for navigation, recovery,
 implementation details, and verification commands.
+
+## Annotations Use
+
+Open **Annotations** in Project Tools, or use **Annotate** in a Master Dataset image
+viewer. Draw multiple boxes with the mouse, resize with selected side/corner handles,
+move in Select / Edit mode, relabel, create classes, delete, and Undo/Redo. Edits
+autosave; explicitly mark reviewed images Complete, including zero-box images.
+
+The Home progress bar and Annotations use the same completed/assigned image counts.
+Unsorted images are excluded and disclosed. Project class renames preserve completion;
+editing individual boxes invalidates it. SQLite storage and rolling backups are
+managed automatically without extra installation. YOLO export and zoom/pan are deferred.
+
+See [Annotations](../docs/ANNOTATIONS.md) for navigation, recovery, shortcuts, and checks.
 
 ## Legacy JPEG Sorter Use
 

@@ -19,6 +19,7 @@ from home_logic import (
     filter_and_sort_projects,
     paginate,
     progress_values,
+    annotation_progress_values,
 )
 from project_services import (
     LIBRARY_NAME,
@@ -81,6 +82,7 @@ class OutdoorVisionApp:
         self.active_dialog: tk.Toplevel | None = None
         self.intake_ui = None
         self.dataset_ui = None
+        self.annotation_ui = None
         self.stats_refresh_running = False
         self.stats_refresh_pending = False
         self.refresh_cancel = None
@@ -104,12 +106,63 @@ class OutdoorVisionApp:
             self._show_fatal_state(str(error))
             return
 
-        if not self.state.library_path:
+        for project in self.state.projects:
+            project.annotation_stats_available = False
+        if (self.store.app_data_dir/'annotation_library_move.json').exists():
+            self._recover_library_startup()
+        elif not self.state.library_path:
             self._show_library_setup(recovery=False)
         elif not Path(self.state.library_path).is_dir():
             self._show_library_setup(recovery=True)
         else:
             self._build_home()
+            self._load_home_counts()
+
+    def _recover_library_startup(self):
+        self.app_state = 'library_recovery'
+        self._clear_root()
+        shell = ttk.Frame(self.root,padding=35)
+        shell.pack(fill='both',expand=True)
+        ttk.Label(shell,text='Recovering library move…',font=(FONT,20,'bold')).pack(pady=80)
+        results = queue.Queue()
+        def work():
+            try:
+                from annotation_library import recover_library_move
+                recover_library_move(self.state,self.store)
+                results.put(None)
+            except Exception as error: results.put(error)
+        def poll():
+            try: error = results.get_nowait()
+            except queue.Empty:
+                self.root.after(40,poll)
+                return
+            if error:
+                self._show_fatal_state(str(error))
+                return
+            self.state = self.store.load()
+            self._build_home()
+            self._load_home_counts()
+        threading.Thread(target=work,daemon=True).start()
+        self.root.after(40,poll)
+
+    def _load_home_counts(self):
+        """Quiet startup counts may finish after navigation; never touch obsolete widgets."""
+        results = queue.Queue()
+        projects = list(self.state.projects)
+        def work():
+            try: results.put([scan_project(p,self.store) for p in projects])
+            except Exception as error: results.put(error)
+        def poll():
+            try: value = results.get_nowait()
+            except queue.Empty:
+                self.root.after(50,poll)
+                return
+            if not isinstance(value,Exception):
+                try: apply_scan_results(self.state,self.store,value)
+                except Exception: pass
+                if self.app_state=='home_ready': self._render_projects()
+        threading.Thread(target=work,daemon=True).start()
+        self.root.after(50,poll)
 
     def _configure_styles(self) -> None:
         style = ttk.Style(self.root)
@@ -273,7 +326,7 @@ class OutdoorVisionApp:
         self._clear_root()
         self.search_var = tk.StringVar()
         self.sort_var = tk.StringVar(value="Last edited")
-        self.status_var = tk.StringVar(value="Ready")
+        self.status_var = tk.StringVar(value=self.state.library_cleanup_warning or 'Ready')
 
         self.home = ttk.Frame(self.root, padding=(30, 22, 30, 16))
         self.home.pack(fill="both", expand=True)
@@ -415,13 +468,19 @@ class OutdoorVisionApp:
             edited_text += f"   •   {project.unregistered_count} unregistered JPEGs"
         tk.Label(left, text=edited_text, bg=background, fg=DANGER if project.unregistered_count else SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x", pady=(5, 0))
 
-        labeled, total, percentage = progress_values(project)
+        labeled, total, percentage = annotation_progress_values(project)
         stats = tk.Frame(card, bg=background, width=265)
         stats.pack(side="left", fill="y", padx=8, pady=15)
         stats.pack_propagate(False)
-        tk.Label(stats, text=(f"{total} managed image{'s' if total != 1 else ''}" if project.tracking_available else "Tracking unavailable"), bg=background, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
+        managed = project.total_images
+        tk.Label(stats, text=(f"{managed} managed image{'s' if managed != 1 else ''}" if project.tracking_available else "Tracking unavailable"), bg=background, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
         ttk.Progressbar(stats, value=percentage, maximum=100).pack(fill="x", pady=(8, 5))
-        tk.Label(stats, text=f"{labeled} / {total} labeled  -  {percentage}%", bg=background, fg=SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x")
+        caption = (f'{labeled} / {total} annotations complete - {percentage}%' if total else 'No class-assigned images - 0%')
+        if not project.annotation_stats_available:
+            caption = 'Annotation storage unavailable' if project.annotation_store_id else 'Annotation progress unavailable'
+        tk.Label(stats, text=caption, bg=background, fg=SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x")
+        if project.annotation_unsorted_images:
+            tk.Label(stats, text=f'{project.annotation_unsorted_images} unsorted images excluded',bg=background,fg=SUBTLE,font=(FONT,8),anchor='w').pack(fill='x')
 
         ellipsis = tk.Button(
             card,
@@ -712,6 +771,9 @@ class OutdoorVisionApp:
 
     def show_project_tools(self, project: ProjectRecord) -> None:
         """Show the reusable project workspace and its available tool cards."""
+        if self.annotation_ui:
+            self.annotation_ui.request_exit(lambda:self.show_project_tools(project))
+            return
         if self.dataset_ui and not self.dataset_ui.confirm_close():
             return
 
@@ -728,12 +790,13 @@ class OutdoorVisionApp:
         for title, description, command in (
             ('Intake', 'Import JPEG images into the project, create classes, and sort images into the master dataset.', lambda: self._open_intake(project)),
             ('Master Dataset', 'Browse sorted classes, inspect images, and manage the master dataset.', lambda: self._open_master_dataset(project)),
+            ('Annotations', 'Draw and edit bounding boxes, label objects, and track annotation completion.', lambda: self._open_annotations(project)),
         ):
             self._tool_card(shell, title, description, command)
 
     def _tool_card(self, parent, title, description, command):
         card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
-                        cursor='hand2', height=150, takefocus=True)
+                        cursor='hand2', height=125, takefocus=True)
         card.pack(fill='x', pady=(0, 12))
         card.pack_propagate(False)
         name = tk.Label(card, text=title, bg=SURFACE, fg=TEXT, font=(FONT, 17, 'bold'), anchor='w', cursor='hand2')
@@ -748,6 +811,9 @@ class OutdoorVisionApp:
         card.bind('<FocusOut>', lambda event: card.configure(highlightbackground=BORDER, highlightthickness=1))
 
     def _open_master_dataset(self, project, origin='tools'):
+        if self.annotation_ui:
+            self.annotation_ui.request_exit(lambda:self._open_master_dataset(project,origin))
+            return
         if self.dataset_ui and not self.dataset_ui.confirm_close():
             return
         if self.intake_ui and self.intake_ui.worker_active:
@@ -760,6 +826,44 @@ class OutdoorVisionApp:
         else:
             self._dispose_intake()
         self.dataset_ui = MasterDatasetUI(self, project, origin)
+
+    def _open_annotations(self, project, image_id=None, origin='tools'):
+        if self.annotation_ui: return
+        if self.intake_ui and self.intake_ui.worker_active:
+            messagebox.showinfo(APP_TITLE,'Please wait for Intake to finish.',parent=self.root)
+            return
+        from annotation_ui import AnnotationUI
+        if origin=='dataset' and self.dataset_ui:
+            if not self.dataset_ui.confirm_close(): return
+            self.dataset_ui._clear()
+            if self.dataset_ui.key_binding:
+                self.root.unbind('<KeyPress>',self.dataset_ui.key_binding)
+                self.dataset_ui.key_binding = None
+        else:
+            self._dispose_intake()
+        self.annotation_ui = AnnotationUI(self,project,origin,image_id)
+
+    def _dispose_annotations(self):
+        if self.annotation_ui:
+            self.annotation_ui.dispose()
+            self.annotation_ui = None
+
+    def _return_from_annotations(self,project):
+        origin = self.annotation_ui.origin
+        self._dispose_annotations()
+        if origin=='dataset' and self.dataset_ui:
+            browser = self.dataset_ui
+            browser.key_binding = self.root.bind('<KeyPress>',browser._handle_key,add='+')
+            wanted = browser.focus_id or browser.current_entry.image_id
+            def ready():
+                index = next((i for i,e in enumerate(browser.class_data.images) if e.image_id==wanted),None)
+                if index is None: browser.show_gallery(browser.page,browser.anchor)
+                else:
+                    browser.image_index = index
+                    browser._show_image()
+            browser._reload_class(ready)
+        else:
+            self.show_project_tools(project)
 
     def _dispose_dataset(self):
         if self.dataset_ui:
@@ -778,6 +882,9 @@ class OutdoorVisionApp:
             self.show_project_tools(project)
 
     def _open_intake(self, project: ProjectRecord) -> None:
+        if self.annotation_ui:
+            self.annotation_ui.request_exit(lambda:self._open_intake(project))
+            return
         if self.dataset_ui and not self.dataset_ui.confirm_close():
             return
         try:
@@ -791,6 +898,7 @@ class OutdoorVisionApp:
             self.show_project_tools(project)
 
     def _dispose_intake(self) -> None:
+        self._dispose_annotations()
         self._dispose_dataset()
         controller = self.intake_ui
         if controller is not None:
@@ -798,8 +906,13 @@ class OutdoorVisionApp:
         self.intake_ui = None
 
     def _return_home(self) -> None:
+        if self.annotation_ui:
+            self.annotation_ui.request_exit(self._return_home)
+            return
         if self.dataset_ui and not self.dataset_ui.confirm_close():
             return
+        for project in self.state.projects:
+            project.annotation_stats_available = False
         self._build_home()
         self._refresh_statistics(audit=False, notify=False)
 
@@ -878,15 +991,25 @@ class OutdoorVisionApp:
             close_button.configure(state="disabled")
             dialog.protocol("WM_DELETE_WINDOW", lambda: None)
             self._set_busy("moving_library", "Moving project library...")
+            selected_parent = Path(parent_var.get())
+            move_results = queue.Queue()
 
             def work() -> None:
                 try:
-                    moved_to = move_library(self.state, self.store, Path(parent_var.get()))
-                    self.root.after(0, lambda: finish_move(moved_to, None))
+                    moved_to = move_library(self.state, self.store, selected_parent)
+                    move_results.put((moved_to,None))
                 except Exception as error:
-                    self.root.after(0, lambda caught=error: finish_move(None, caught))
+                    move_results.put((None,error))
+
+            def poll_move():
+                try: moved_to,error = move_results.get_nowait()
+                except queue.Empty:
+                    self.root.after(40,poll_move)
+                    return
+                finish_move(moved_to,error)
 
             threading.Thread(target=work, daemon=True).start()
+            self.root.after(40,poll_move)
 
         def finish_move(moved_to: Path | None, error: Exception | None) -> None:
             if error:
@@ -897,7 +1020,7 @@ class OutdoorVisionApp:
                 messagebox.showerror(APP_TITLE, f"The project library could not be moved:\n\n{error}", parent=dialog)
                 return
             dialog.destroy()
-            self._clear_busy(f"Project library moved to {moved_to}")
+            self._clear_busy(self.state.library_cleanup_warning or f"Project library moved to {moved_to}")
             self._render_projects()
 
         move_button.configure(command=start_move)
@@ -917,6 +1040,12 @@ class OutdoorVisionApp:
         return dialog
 
     def _close(self) -> None:
+        if self.app_state in ('moving_library','library_recovery'):
+            messagebox.showinfo(APP_TITLE,'Please wait for the library operation to finish before closing.',parent=self.root)
+            return
+        if self.annotation_ui:
+            self.annotation_ui.request_exit(self._close)
+            return
         if self.dataset_ui and not self.dataset_ui.confirm_close():
             return
         if self.refresh_cancel is not None:

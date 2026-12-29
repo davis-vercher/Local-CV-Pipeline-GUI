@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 
 from app_models import AppState, ProjectRecord
 
@@ -32,9 +33,14 @@ def default_app_data_dir() -> Path:
 class StateStore:
     """Load and atomically save the app-level configuration and registry."""
 
+    _guard = threading.Lock()
+    _locks = {}
+
     def __init__(self, app_data_dir: Path | None = None) -> None:
         self.app_data_dir = (app_data_dir or default_app_data_dir()).resolve()
         self.state_path = self.app_data_dir / STATE_FILENAME
+        with self._guard:
+            self.operation_lock = self._locks.setdefault(str(self.state_path).casefold(), threading.RLock())
 
     def load(self) -> AppState:
         if not self.state_path.is_file():
@@ -56,6 +62,19 @@ class StateStore:
             ) from error
 
     def save(self, state: AppState) -> None:
+        with self.operation_lock:
+            self._save_unlocked(state)
+
+    def _save_unlocked(self, state, preserve_lifecycle=True):
+        if preserve_lifecycle and self.state_path.exists():
+            # A background first-use/restore must survive an older UI cache save.
+            current = json.loads(self.state_path.read_text(encoding='utf-8'))
+            by_id = {p['project_id']: p for p in current.get('projects', []) if p.get('project_id')}
+            for project in state.projects:
+                old = by_id.get(project.project_id, {})
+                if old.get('annotation_store_id'):
+                    for field in ('annotation_storage_state', 'annotation_store_id', 'annotation_generation'):
+                        setattr(project, field, old.get(field))
         self.app_data_dir.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(state.to_dict(), indent=2, ensure_ascii=False)
         temporary_path: Path | None = None
@@ -77,6 +96,16 @@ class StateStore:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
             raise
+
+    def record_annotation_lifecycle(self, project_id, marker):
+        with self.operation_lock:
+            state = self.load()
+            project = next((p for p in state.projects if p.project_id == project_id), None)
+            if project is None: return  # Isolated service fixtures use the durable per-project mirror.
+            project.annotation_storage_state = marker['state']
+            project.annotation_store_id = marker['store_id']
+            project.annotation_generation = marker.get('generation')
+            self._save_unlocked(state, preserve_lifecycle=False)
 
     def update_project_statistics(
         self,

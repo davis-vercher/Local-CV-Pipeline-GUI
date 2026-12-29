@@ -14,7 +14,13 @@ Click a thumbnail to open the image in the app. Previous/Next and left/right arr
 
 ## Move and recycle one image
 
-**Move to Class** lists existing classes in this project, excluding the current class. It preserves the UUID, original assignment, fingerprint, and provenance. If the destination filename is occupied, the existing sequence allocator supplies a new name and the app reports it. No existing file is overwritten. Class creation remains in Intake.
+**Move to Class** lists existing classes in this project, excluding the current class. It preserves the UUID, original assignment, fingerprint, and provenance. If the destination filename is occupied, the existing sequence allocator supplies a new name and the app reports it. No existing file is overwritten. Create classes in Intake or while relabeling boxes in Annotations.
+
+**Annotate** opens the shared bounding box editor for the current image and returns
+to this browser/image afterward. Normal project classes may also be created while
+relabeling a box in that editor. Existing box labels and completion follow the image
+UUID when Move to Class changes its folder; future boxes default to the new folder class.
+See [Annotations](ANNOTATIONS.md) for editing, autosave, completion, and recovery.
 
 **Recycle Image** always opens a warning with the filename, class, and path. Cancel is initially focused. Confirming sends only that image to the Windows Recycle Bin and removes its managed record. There is no permanent-delete fallback.
 

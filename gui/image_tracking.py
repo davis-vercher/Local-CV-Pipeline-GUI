@@ -29,6 +29,8 @@ def ready_state(store, root):
     state = store.load_manifest()
     if state.pending_operation:
         state = recover(store, root)
+    from annotation_operations import guard
+    guard(store)
     return state
 
 
@@ -40,6 +42,8 @@ def open_tracking(store, root):
             if any(path.suffix.casefold() in ('.jpg', '.jpeg') for path, directory, linked in inventory(root) if not directory):
                 raise ManifestError('This existing project has images but no tracking records. Rebuild Tracking Records explicitly or import into a new project.')
             store.initialize()
+        from annotation_operations import recover_class_operation
+        recover_class_operation(store, root)
         return ready_state(store, root)
 
 
@@ -191,14 +195,14 @@ def recover(store, root):
         return state
 
 
-def _journal_operation(store, root, before, after, kind, source, target=None, temporary=None, mappings=None, action=None):
+def _journal_operation(store, root, before, after, kind, source, target=None, temporary=None, mappings=None, action=None, operation_id=None):
     after.next_filename_sequence = max(after.next_filename_sequence, before.next_filename_sequence)
     before_by_id, after_by_id = before.by_id(), after.by_id()
     affected = {key for key in before_by_id.keys() | after_by_id.keys() if before_by_id.get(key) != after_by_id.get(key)}
     def snapshot(state):
         return replace(state, images=[i for i in state.images if i.image_id in affected],
                        queue=[key for key in state.queue if key in affected], pending_operation=None).to_dict()
-    pending = dict(type=kind, operation_id=str(uuid4()), phase='prepared', source=source, target=target,
+    pending = dict(type=kind, operation_id=operation_id or str(uuid4()), phase='prepared', source=source, target=target,
                    temporary=temporary, before=snapshot(before), after=snapshot(after), delta=True,
                    queue_before=list(before.queue), queue_after=list(after.queue))
     info = safe_path(root, source).stat()
@@ -301,6 +305,14 @@ def move_image(store, root, image_id, expected_path, destination_folder, queue_f
 
 
 def change_class(store, root, old_name, new_name=None, recycle=None):
+    from annotation_operations import coordinate_class, current_owner
+    if not current_owner(store):
+        return coordinate_class(store,root,old_name,new_name,
+                                lambda operation_id: _change_class(store,root,old_name,new_name,recycle,operation_id))
+    return _change_class(store,root,old_name,new_name,recycle,current_owner(store))
+
+
+def _change_class(store, root, old_name, new_name=None, recycle=None, operation_id=None):
     with store.operation_lock:
         before = ready_state(store, root)
         after = deepcopy(before)
@@ -328,7 +340,7 @@ def change_class(store, root, old_name, new_name=None, recycle=None):
                 if src.exists():
                     raise OSError('The class still exists after recycling.')
             return _journal_operation(store, root, before, after, 'recycle', source,
-                                      mappings=(mappings_before, mappings_after), action=action)
+                                      mappings=(mappings_before, mappings_after), action=action, operation_id=operation_id)
         target = f'intake/sorted/{new_name}'
         temporary = f'intake/sorted/.__ov_class_{uuid4().hex}'
         for image in affected:
@@ -342,7 +354,7 @@ def change_class(store, root, old_name, new_name=None, recycle=None):
             else:
                 move_exclusive(src, safe_path(root, target))
         return _journal_operation(store, root, before, after, 'rename', source, target, temporary,
-                                  (mappings_before, mappings_after), action)
+                                  (mappings_before, mappings_after), action, operation_id=operation_id)
 
 
 def recycle_image(store, root, image_id, expected_path, recycle, expected_observation=None):

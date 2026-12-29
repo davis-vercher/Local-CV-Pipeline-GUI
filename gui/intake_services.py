@@ -138,8 +138,12 @@ def discover_classes(sorted_folder: Path) -> list[str]:
     )
 
 
-def create_class(sorted_folder: Path, name: str) -> Path:
+def create_class(sorted_folder: Path, name: str, store=None) -> Path:
     valid = validate_class_name(name, sorted_folder)
+    if store is not None:
+        from annotation_operations import coordinate_class
+        return coordinate_class(store, sorted_folder.parents[1], None, valid,
+                                lambda operation_id: create_class(sorted_folder, valid), create=True)
     target = sorted_folder / valid
     # Validate again immediately before changing the filesystem.
     validate_class_name(valid, sorted_folder)

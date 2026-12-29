@@ -27,7 +27,7 @@ State lives at `%LOCALAPPDATA%/OutdoorVisionCV/intake/<project_id>/manifest.json
 | `rebuild(store, root, cancel, progress)` | Destructive metadata recovery, only after explicit confirmation. Preserves physical filenames, assigns new identities, and marks unknown provenance. |
 | `image_details(image)` | Read-only display values for the current unsorted image; no hashing or mutation. |
 
-Do not directly append to `manifest.images` or edit paths/queue from UI or future tools. New tools should look up a UUID, validate its expected location/state, and call a service operation. Future annotations should not use filenames as keys.
+Do not directly append to `manifest.images` or edit paths/queue from UI or future tools. New tools should look up a UUID, validate its expected location/state, and call a service operation. Annotations use image UUIDs and a separate private SQLite store; `inspect_image()` supplies a detached indexed lookup for ordinary edits without cloning the whole manifest.
 
 ## Commit and recovery behavior
 
@@ -67,3 +67,9 @@ The optional benchmark creates disposable JPEG fixtures, measures JSON load/save
 For review, launch `gui/run_outdoor_vision_cv.bat`; it prefers the project's `.venv` when available. Create a new project and import a small mixed `.jpg`/`.jpeg` folder. Check sequence names and Image Details, sort and Undo, rename a class, then move one image within the project and run Home Refresh. Add a manual JPEG to see the separate unregistered warning. Existing schema-v1 projects stay unchanged and require re-import into a new project to use the new registry.
 
 Master Dataset now provides shared sorted-image browsing and per-image class moves/recycling. See [MASTER_DATASET.md](MASTER_DATASET.md) for its workflow and recovery behavior.
+
+Annotations adds class UUIDs, content-bound bounding boxes, explicit completion, private
+backups, and Home progress. Class rename/recycling paths coordinate the existing journal
+with durable SQLite intent and recover through Intake. Library moves rebind observations
+without replacing logical identities. Rebuild creates new image UUIDs and does not attach
+old annotations automatically. See [ANNOTATIONS.md](ANNOTATIONS.md).

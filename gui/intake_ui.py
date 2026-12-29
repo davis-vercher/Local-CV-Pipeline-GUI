@@ -593,7 +593,7 @@ class IntakeUI:
 
     def _repair_queue(self):
         if not messagebox.askyesno(APP_TITLE,
-            'Rebuild assigns NEW UUIDs and hashes to valid direct unsorted/class JPEGs. Previous UUIDs, original source paths, import times and batch history may be lost. Physical filenames are preserved. Historical sequence allocations may be unrecoverable. Continue?', parent=self.root):
+            'Rebuild assigns NEW UUIDs and hashes to valid direct unsorted/class JPEGs. Previous UUIDs, original source paths, import times and batch history may be lost. Existing annotations will NOT automatically attach to the new image identities; their private records are preserved for diagnosis. Physical filenames are preserved. Historical sequence allocations may be unrecoverable. Continue?', parent=self.root):
             return
         shell = self._screen('Rebuilding Tracking Records', 'Previous identities cannot be recovered')
         status = tk.StringVar(value='Scanning project…')
@@ -740,7 +740,18 @@ class IntakeUI:
         validate()
 
     def _new_class(self) -> None:
-        self._class_name_dialog("New Class", "", lambda name: create_class(self.sorted_folder, name))
+        def perform(name):
+            self.root.after_idle(lambda:self._new_class_worker(name))
+            return False
+        self._class_name_dialog('New Class','',perform)
+
+    def _new_class_worker(self,name):
+        shell = self._screen('Creating class',name)
+        ttk.Label(shell,text='Creating project class…').pack(pady=180)
+        def done(result,error):
+            if error: messagebox.showerror(APP_TITLE,str(error),parent=self.root)
+            self._enter_tracking()
+        self._run_worker(lambda report:create_class(self.sorted_folder,name,self.store),done)
 
     def _rename_selected_class(self) -> None:
         if self.mapping_error:

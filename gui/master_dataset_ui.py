@@ -28,9 +28,12 @@ def release_result(value):
     elif isinstance(value, (tuple, list)):
         for item in value:
             release_result(item)
+    elif hasattr(value, 'preview') and isinstance(value.preview, Image.Image):
+        value.preview.close()
 
 
 class MasterDatasetUI:
+    gallery_state = 'master_dataset_gallery'
     def __init__(self, app, project, origin='tools'):
         self.app, self.root, self.project, self.origin = app, app.root, project, origin
         self.store = ImageStore(project.project_id, app.store.app_data_dir)
@@ -154,7 +157,8 @@ class MasterDatasetUI:
         for job in self.timers:
             self.root.after_cancel(job)
         self.timers.clear()
-        self.root.unbind('<KeyPress>', self.key_binding)
+        if self.key_binding:
+            self.root.unbind('<KeyPress>', self.key_binding)
         self._unbind_wheel()
         self.pending.clear()
         for future in self.jobs:
@@ -225,7 +229,7 @@ class MasterDatasetUI:
         canvas = tk.Canvas(outer, bg=BG, highlightthickness=0)
         def scroll(*args):
             canvas.yview(*args)
-            if self.app.app_state == 'master_dataset_gallery' and getattr(self, 'gallery_canvas', None) is canvas:
+            if self.app.app_state == self.gallery_state and getattr(self, 'gallery_canvas', None) is canvas:
                 self.anchor = self._gallery_anchor()
         bar = ttk.Scrollbar(outer, orient='vertical', command=scroll)
         canvas.configure(yscrollcommand=bar.set)
@@ -332,7 +336,7 @@ class MasterDatasetUI:
         self._task(lambda: load_dataset(self.store, self.project.folder, cancel), done)
 
     def _gallery_anchor(self):
-        if self.app.app_state != 'master_dataset_gallery' or not getattr(self, 'cells', None):
+        if self.app.app_state != self.gallery_state or not getattr(self, 'cells', None):
             return self.anchor
         top = self.gallery_canvas.canvasy(0)
         for entry, frame, _ in self.cells:
@@ -385,7 +389,7 @@ class MasterDatasetUI:
         self._later(10, self._layout_gallery)
 
     def _gallery_configure(self, event):
-        if self.disposed or self.app.app_state != 'master_dataset_gallery' or event.widget is not self.gallery_body:
+        if self.disposed or self.app.app_state != self.gallery_state or event.widget is not self.gallery_body:
             return
         if self.resize_job:
             self.root.after_cancel(self.resize_job)
@@ -393,7 +397,7 @@ class MasterDatasetUI:
         self.resize_job = self._later(80, self._layout_gallery)
 
     def _layout_gallery(self):
-        if self.disposed or self.app.app_state != 'master_dataset_gallery' or not self.gallery_canvas.winfo_exists():
+        if self.disposed or self.app.app_state != self.gallery_state or not self.gallery_canvas.winfo_exists():
             return
         self.resize_job = None
         width = self.gallery_canvas.winfo_width()
@@ -497,6 +501,7 @@ class MasterDatasetUI:
         self.move_button.pack(side='left')
         self.recycle_button = ttk.Button(actions, text='Recycle Image', command=self.recycle_dialog, state='disabled', style='Danger.TButton')
         self.recycle_button.pack(side='left', padx=8)
+        ttk.Button(actions, text='Annotate', command=lambda: self.app._open_annotations(self.project, entry.image_id, origin='dataset')).pack(side='left')
         ttk.Button(actions, text='Open Image Externally', command=self._open_external).pack(side='right')
         self.status = tk.StringVar(value='Loading image…')
         ttk.Label(shell, textvariable=self.status, foreground=MUTED, wraplength=820).pack(anchor='w', pady=(0, 6))

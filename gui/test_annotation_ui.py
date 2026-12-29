@@ -1,0 +1,278 @@
+"""Mapped Tk canvas flows with disposable images and injected IO latency."""
+from dataclasses import replace
+import gc
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import traceback
+import unittest
+from unittest import mock
+import tkinter as tk
+
+from app_models import AppState
+from app_storage import StateStore
+from annotation_services import annotation_progress
+from annotation_store import AnnotationStore
+from test_dataset_support import make_dataset
+
+
+def widgets(parent):
+    for widget in parent.winfo_children():
+        yield widget
+        yield from widgets(widget)
+
+
+@unittest.skipUnless(os.name=='nt','Windows desktop GUI')
+class AnnotationUITests(unittest.TestCase):
+    def setUp(self):
+        from outdoor_vision_app import OutdoorVisionApp
+        self.temporary = tempfile.TemporaryDirectory()
+        self.project,self.tracking,self.jpeg = make_dataset(Path(self.temporary.name),53)
+        self.registry = StateStore(Path(self.temporary.name)/'app-data')
+        self.registry.save(AppState(library_path=str(self.project.folder.parent),projects=[self.project]))
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.errors,self.messages = [],[]
+        self.app = OutdoorVisionApp(self.root,self.registry)
+        self.root.report_callback_exception = lambda *args:self.errors.append(''.join(traceback.format_exception(*args)))
+        self.patches = [mock.patch(f'annotation_ui.messagebox.{name}',side_effect=lambda *args,**kwargs:self.messages.append(args))
+                        for name in ('showerror','showwarning','showinfo')]
+        for patch in self.patches: patch.start()
+        self.app.show_project_tools(self.project)
+        self.root.geometry('1120x790')
+        self.root.deiconify()
+
+    def tearDown(self):
+        try: alive = bool(self.root.winfo_exists())
+        except tk.TclError: alive = False
+        controller = self.app.annotation_ui
+        if controller and alive:
+            if controller.save_queue and controller.save_queue.failure: controller.discard_unsaved()
+            self.settle(controller,check_messages=False)
+        if alive:
+            self.app._dispose_intake()
+            for job in self.root.tk.call('after','info'): self.root.after_cancel(job)
+            self.root.destroy()
+        for patch in self.patches: patch.stop()
+        self.temporary.cleanup()
+        gc.collect()
+
+    def settle(self,controller=None,check_messages=True):
+        deadline = time.monotonic()+20
+        while time.monotonic()<deadline:
+            self.root.update()
+            busy = ((controller and (controller.worker_active or controller.timers or getattr(controller,'transition',None)))
+                    or self.app.stats_refresh_running or self.app.resize_job or self.app.refresh_cancel is not None)
+            if not busy:
+                time.sleep(.08)
+                self.root.update()
+                if not (controller and (controller.worker_active or controller.timers or getattr(controller,'transition',None))): break
+            time.sleep(.01)
+        self.assertFalse(controller and controller.worker_active,'Workers did not settle')
+        self.assertFalse(self.errors,self.errors)
+        if check_messages: self.assertFalse(self.messages,self.messages)
+
+    def editor(self,index=0):
+        self.app._open_annotations(self.project)
+        ui = self.app.annotation_ui
+        self.settle(ui)
+        ui.open_class('Hog')
+        self.settle(ui)
+        ui.open_image(index)
+        self.settle(ui)
+        self.assertIsNotNone(ui.session)
+        return ui
+
+    def event(self,ui,point):
+        x,y = ui.transform.canvas(point)
+        return mock.Mock(x=x,y=y)
+
+    def draw(self,ui,start=(5,6),end=(40,35)):
+        ui.pointer_down(self.event(ui,start))
+        ui.pointer_move(self.event(ui,end))
+        ui.pointer_up(self.event(ui,end))
+
+    def test_draw_resize_move_delete_history_completion_and_home_bar(self):
+        ui = self.editor()
+        self.draw(ui)
+        self.settle(ui)
+        self.assertEqual(len(ui.document.boxes),1)
+        shape_id = ui.document.boxes[0].shape_id
+        self.assertEqual(ui.document.state,'in_progress')
+        # Handle resizing works while Draw mode remains selected.
+        ui.pointer_down(self.event(ui,(40,20.5)))
+        ui.pointer_up(self.event(ui,(55,20.5)))
+        self.settle(ui)
+        self.assertAlmostEqual(ui.document.boxes[0].coordinates[2],55)
+        ui.mode_var.set('select')
+        ui.pointer_down(self.event(ui,(25,20)))
+        ui.pointer_up(self.event(ui,(30,25)))
+        self.settle(ui)
+        self.assertAlmostEqual(ui.document.boxes[0].coordinates[0],10)
+        ui.delete_selected()
+        self.settle(ui)
+        self.assertEqual(ui.document.boxes,())
+        ui.undo()
+        self.settle(ui)
+        self.assertEqual(ui.document.boxes[0].shape_id,shape_id)
+        ui.mark_complete()
+        self.settle(ui)
+        self.assertEqual(annotation_progress(self.tracking,self.project.folder).complete,1)
+        ui.delete_selected()
+        self.settle(ui)
+        self.assertEqual(annotation_progress(self.tracking,self.project.folder).complete,0)
+        ui.mark_complete()
+        self.settle(ui)
+        self.app._return_home()
+        deadline = time.monotonic()+20
+        while self.app.annotation_ui and time.monotonic()<deadline:
+            self.root.update(); time.sleep(.01)
+        self.settle()
+        labels = [w.cget('text') for w in widgets(self.root) if w.winfo_class()=='Label']
+        self.assertTrue(any('1 / 53 annotations complete' in text for text in labels),labels)
+
+    def test_draw_remains_usable_while_save_is_delayed_and_latest_is_saved(self):
+        ui = self.editor()
+        self.draw(ui)
+        self.settle(ui)
+        entered,release = threading.Event(),threading.Event()
+        original = ui.session.save
+        def slow(doc):
+            entered.set()
+            release.wait(5)
+            return original(doc)
+        try:
+            with mock.patch.object(ui.session,'save',side_effect=slow):
+                ui.selected_id = None
+                self.draw(ui,(60,10),(80,40))
+                self.assertTrue(entered.wait(3))
+                ui.selected_id = None
+                self.draw(ui,(85,10),(110,50))
+                self.assertEqual(len(ui.document.boxes),3)
+                self.assertFalse(ui.paused)
+                self.assertIsNotNone(ui.save_queue.pending)
+                release.set()
+                self.settle(ui)
+            self.assertEqual(len(ui.session.store.load_document(ui.document.image_id).boxes),3)
+        finally: release.set()
+
+    def test_master_dataset_entry_restores_same_browser_and_image(self):
+        self.app._open_master_dataset(self.project)
+        browser = self.app.dataset_ui
+        self.settle(browser)
+        browser.open_class('Hog')
+        self.settle(browser)
+        browser.open_image(50)
+        self.settle(browser)
+        wanted = browser.current_entry.image_id
+        self.app._open_annotations(self.project,wanted,origin='dataset')
+        ui = self.app.annotation_ui
+        self.settle(ui)
+        self.assertEqual(ui.current_entry.image_id,wanted)
+        self.draw(ui)
+        self.settle(ui)
+        ui._back_origin()
+        deadline = time.monotonic()+20
+        while self.app.annotation_ui and time.monotonic()<deadline:
+            self.root.update(); time.sleep(.01)
+        self.settle(browser)
+        self.assertIs(self.app.dataset_ui,browser)
+        self.assertEqual(browser.current_entry.image_id,wanted)
+        self.assertEqual(self.app.app_state,'master_dataset_image')
+
+    def test_unfinished_filter_completion_next_crosses_gallery_page(self):
+        ui = self.editor(49)
+        ui.filter_name = 'Unfinished'
+        ui.mark_complete(True)
+        self.settle(ui)
+        self.assertEqual(ui.image_index,50)
+        ui._back_gallery()
+        self.settle(ui)
+        self.assertEqual(len(ui.class_data.images),52)
+        self.assertEqual(ui.page,1)
+
+    def test_create_class_relabel_and_undo_leave_class_folder(self):
+        ui = self.editor()
+        self.draw(ui)
+        self.settle(ui)
+        original = ui.document.boxes[0].class_id
+        with mock.patch('annotation_ui.simpledialog.askstring',return_value='Person'):
+            ui.create_class_dialog()
+            self.settle(ui)
+        self.assertEqual(ui._class_names[ui.document.boxes[0].class_id],'Person')
+        self.assertTrue((self.project.folder/'intake/sorted/Person').is_dir())
+        self.assertEqual(ui.session.default_class.name,'Hog')
+        ui.undo()
+        self.settle(ui)
+        self.assertEqual(ui.document.boxes[0].class_id,original)
+        self.assertTrue((self.project.folder/'intake/sorted/Person').is_dir())
+
+    def test_save_failure_keeps_latest_visible_edit_and_discard_restores_durable_state(self):
+        ui = self.editor()
+        self.draw(ui)
+        self.settle(ui)
+        original = ui.document.boxes
+        with mock.patch.object(ui.session,'save',side_effect=OSError('simulated disk failure')):
+            ui.selected_id = None
+            self.draw(ui,(60,10),(90,50))
+            self.settle(ui)
+            self.assertIsNotNone(ui.save_queue.failure)
+            self.assertEqual(len(ui.document.boxes),2)
+            ui._barrier(lambda:None)
+            self.root.update()
+            dialog = ui.save_error_dialog
+            self.assertIsNotNone(dialog)
+            stay = next(w for w in widgets(dialog) if w.winfo_class()=='TButton' and w.cget('text')=='Stay')
+            stay.invoke()
+            self.assertFalse(ui.paused)
+            ui.discard_unsaved()
+            self.assertEqual(ui.document.boxes,original)
+        self.assertEqual(ui.session.store.load_document(ui.document.image_id).boxes,original)
+
+    def test_app_close_waits_for_pending_save_and_checkpoint(self):
+        ui = self.editor()
+        image_id = ui.document.image_id
+        entered,release = threading.Event(),threading.Event()
+        original = ui.session.save
+        def slow(doc):
+            entered.set()
+            release.wait(5)
+            return original(doc)
+        try:
+            with mock.patch.object(ui.session,'save',side_effect=slow):
+                self.draw(ui)
+                self.assertTrue(entered.wait(3))
+                self.app._close()
+                self.assertIs(self.app.annotation_ui,ui)
+                self.assertTrue(self.root.winfo_exists())
+                release.set()
+                deadline = time.monotonic()+15
+                while self.app.annotation_ui and time.monotonic()<deadline:
+                    self.root.update()
+                    time.sleep(.01)
+            self.assertIsNone(self.app.annotation_ui)
+            store = AnnotationStore(self.tracking)
+            self.assertEqual(len(store.load_document(image_id).boxes),1)
+            self.assertTrue(store.backups())
+            self.assertFalse(self.errors,self.errors)
+        finally: release.set()
+
+    def test_missing_storage_gallery_shows_unknown_instead_of_reset_progress(self):
+        ui = self.editor()
+        self.draw(ui)
+        self.settle(ui)
+        ui._back_gallery()
+        self.settle(ui)
+        store = AnnotationStore(self.tracking)
+        store.path.unlink()
+        ui._reload_class()
+        self.settle(ui)
+        self.assertFalse(ui.progress.available)
+        captions = [cell.winfo_children()[-1].cget('text') for _,cell,_ in ui.cells]
+        self.assertTrue(all('Annotation status unavailable' in caption for caption in captions))
+        self.assertFalse(store.path.exists())
+
+
+if __name__=='__main__': unittest.main()

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
 import stat
+import time
 from uuid import uuid4
 
 from app_models import AppState, ProjectRecord, utc_now_iso
@@ -44,6 +45,9 @@ class ScanResult:
     error: str | None = None
     unregistered_count: int = 0
     revision: int = 0
+    annotation_progress: object = None
+    observed_token: int = 0
+    tracking_epoch: str | None = None
 
 
 def windows_path_key(path: Path) -> str:
@@ -267,6 +271,11 @@ def _is_directory_link(path: Path, entry: os.DirEntry[str] | None = None) -> boo
         return False
 
 
+def _tracking_epoch(manifest):
+    # Explicit rebuild creates one new recovered batch without changing schema v2.
+    return next((b['batch_id'] for b in reversed(manifest.batches) if b['status']=='recovered'),None)
+
+
 def scan_project(project: ProjectRecord, store=None, cancel=None, progress=None, audit=False):
     """Read managed counts; only explicit audit reconciles and removes missing records."""
     from image_store import ImageStore
@@ -275,21 +284,33 @@ def scan_project(project: ProjectRecord, store=None, cancel=None, progress=None,
     from image_models import ManifestError
     tracking = ImageStore(project.project_id, store.app_data_dir if store else None)
     if not project.folder.is_dir():
-        return ScanResult(project.project_id, project.total_images, project.last_edited, missing=True, error='Project folder is missing.')
+        return ScanResult(project.project_id, project.total_images, project.last_edited, missing=True,
+                          error='Project folder is missing.',observed_token=time.monotonic_ns())
     try:
         with tracking.operation_lock:
             if audit:
                 open_tracking(tracking, project.folder)
-                return reconcile(tracking, project.folder, cancel, progress)
+                result = reconcile(tracking, project.folder, cancel, progress)
+                if not result.error and not result.cancelled:
+                    from annotation_services import annotation_progress
+                    observed_state = tracking.inspect_manifest()
+                    result.annotation_progress = annotation_progress(tracking, project.folder,observed_state)
+                    result.tracking_epoch = _tracking_epoch(observed_state)
+                result.observed_token = time.monotonic_ns()
+                return result
             # A background display-count refresh must not quietly complete an import
             # whose unresolved result is still being shown to the user.
             state = tracking.load_manifest()
             if state.pending_operation:
                 raise ManifestError('An interrupted operation needs recovery. Open Intake to continue.')
+            from annotation_services import annotation_progress
             return ScanResult(project.project_id, state.statistics['managed_total'], project.last_edited,
-                              unregistered_count=state.statistics['unregistered_count'], revision=state.revision)
+                              unregistered_count=state.statistics['unregistered_count'], revision=state.revision,
+                              annotation_progress=annotation_progress(tracking,project.folder,state),
+                              observed_token=time.monotonic_ns(),tracking_epoch=_tracking_epoch(state))
     except (OSError, ValueError, ManifestError) as error:
-        return ScanResult(project.project_id, project.total_images, project.last_edited, error=str(error))
+        return ScanResult(project.project_id, project.total_images, project.last_edited,error=str(error),
+                          observed_token=time.monotonic_ns())
 
 
 def _parse_timestamp(value: str) -> datetime:
@@ -310,19 +331,53 @@ def apply_scan_results(state, store, results):
         project = by_id.get(result.project_id)
         if project is None or getattr(result, 'cancelled', False):
             continue
+        observed = getattr(result,'observed_token',0)
+        if observed:
+            if observed<getattr(project,'_scan_observed_token',0): continue
+            project._scan_observed_token = observed
         if result.error:
             failures.append(f'{project.name}: {result.error}')
             project.tracking_available = False
+            project.annotation_stats_available = False
+            project.annotation_error = result.error
             continue
         if not result.missing:
-            if result.revision < project.tracking_revision:
+            epoch = getattr(result,'tracking_epoch',None)
+            if epoch==project.tracking_epoch and result.revision < project.tracking_revision:
                 continue
             project.total_images = result.total_images
             project.unregistered_count = result.unregistered_count
             project.tracking_revision = result.revision
+            project.tracking_epoch = epoch
             project.tracking_available = True
             project.statistics_observed_at = utc_now_iso()
             project.last_edited = max(project.last_edited, result.latest_modified)
+            annotation = getattr(result,'annotation_progress',None)
+            if annotation is not None:
+                from annotation_store import AnnotationStore
+                from image_store import ImageStore
+                try:
+                    marker = AnnotationStore(ImageStore(project.project_id,store.app_data_dir)).lifecycle()
+                    if marker['state']=='initialized' and annotation.available and (
+                            annotation.store_id!=marker['store_id'] or annotation.generation!=marker.get('generation')):
+                        if (project.annotation_store_id,project.annotation_generation)!=(marker['store_id'],marker.get('generation')):
+                            project.annotation_stats_available = False
+                        continue
+                except Exception:
+                    project.annotation_stats_available = False
+                    continue
+                if (annotation.available and project.annotation_generation==annotation.generation and
+                        annotation.revision<project.annotation_revision):
+                    continue
+                project.annotation_stats_available = annotation.available
+                project.annotation_error = annotation.error
+                project.annotation_total_images = annotation.total
+                project.annotation_complete_images = annotation.complete
+                project.annotation_unsorted_images = annotation.unsorted
+                if annotation.store_id:
+                    project.annotation_store_id = annotation.store_id
+                    project.annotation_generation = annotation.generation
+                    project.annotation_revision = annotation.revision
     store.save(state)
     return failures
 
@@ -364,6 +419,11 @@ def _copy_tree_verified(source: Path, staging: Path) -> None:
 
 
 def move_library(state: AppState, store: StateStore, new_parent: Path) -> Path:
+    if (store.app_data_dir/'annotation_library_move.json').exists():
+        from annotation_library import recover_library_move
+        recover_library_move(state,store)
+        if (store.app_data_dir/'annotation_library_move.json').exists():
+            raise ValidationError('Resolve the previous library cleanup before starting another move. The current library remains usable.')
     source = Path(state.library_path).resolve()
     new_parent = new_parent.expanduser().resolve()
     if not source.is_dir():
@@ -377,6 +437,12 @@ def move_library(state: AppState, store: StateStore, new_parent: Path) -> Path:
         raise ValidationError(
             f"The destination already contains {LIBRARY_NAME}; libraries cannot be merged."
         )
+
+    from annotation_store import AnnotationStore
+    from image_store import ImageStore
+    if any(AnnotationStore(ImageStore(p.project_id,store.app_data_dir)).exists() for p in state.projects):
+        from annotation_library import move_library_with_annotations
+        return move_library_with_annotations(state,store,new_parent)
 
     old_library = state.library_path
     old_paths = {project.project_id: project.path for project in state.projects}

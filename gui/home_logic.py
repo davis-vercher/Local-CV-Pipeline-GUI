@@ -42,3 +42,9 @@ def progress_values(project: ProjectRecord) -> tuple[int, int, int]:
     percentage = round((counted / total) * 100) if total else 0
     return labeled, total, min(100, max(0, percentage))
 
+
+def annotation_progress_values(project):
+    total = max(0,project.annotation_total_images)
+    complete = min(total,max(0,project.annotation_complete_images)) if project.annotation_stats_available else 0
+    return complete,total,(100*complete//total if total else 0)
+

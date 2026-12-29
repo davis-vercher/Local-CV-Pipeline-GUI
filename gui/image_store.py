@@ -57,6 +57,8 @@ class ImageStore:
         self._cached_signature = None
         self._backup_signature = None
         self._mirror_active_signature = None
+        self._inspection_index = None
+        self._inspection_signatures = None
         with self._guard:
             self.operation_lock = self._locks.setdefault(str(self.folder).casefold(), threading.RLock())
 
@@ -150,6 +152,17 @@ class ImageStore:
             state = ImageManifest(self.project_id)
             self.save_manifest(state)
             return state
+
+    def inspect_image(self, image_id):
+        """Detached indexed lookup; a normal annotation edit does not clone 10k records."""
+        with self.operation_lock:
+            signatures = (self._signature(self.manifest_path), self._signature(self.backup_path))
+            if signatures != self._inspection_signatures:
+                state = self.inspect_manifest()
+                self._inspection_index = state.by_id()
+                self._inspection_signatures = signatures
+            image = self._inspection_index.get(image_id)
+            return deepcopy(image) if image else None
 
     def save_manifest(self, manifest):
         with self.operation_lock:
