@@ -9,6 +9,23 @@ Only managed JPEGs assigned to direct Intake class folders can be annotated.
 Unsorted imports must be classified first. Unregistered files, unsafe links, and
 missing/unreadable files do not become annotation targets automatically.
 
+## Zoom and pan
+
+In Annotations, the Master Dataset image viewer and Intake sorting, roll the wheel
+over a detail to zoom around it. Each notch multiplies or divides magnification
+by 1.15. Drag with the middle or right button to pan. Double-click the right
+button to fit the whole image. Each new image opens at Fit.
+
+Use − and + to zoom at the center, **1:1** for native pixels or **Fit** to
+recenter. Zoom stops at 400% of native resolution. The miniature shows the
+visible area in yellow and is read-only. Gallery scrolling and Intake number
+keys keep their usual behavior.
+
+In Annotations, hold a drawing drag near an edge to scroll across a large
+subject. Escape cancels the drag. **Ctrl + Enter** marks the image complete
+and advances, **Ctrl + N** goes forward and **Ctrl + L** goes back within
+the current class and filter. Use **Mark Complete** to stay on the image.
+
 ## Draw and edit boxes
 
 - **Draw Box (D):** drag anywhere inside the image to create a rectangle. Every
@@ -25,8 +42,7 @@ missing/unreadable files do not become annotation targets automatically.
   History contains up to 100 current-image edits and clears when leaving the image.
   Undoing a relabel does not remove a newly created class folder.
 
-Images fit the editor without cropping, with EXIF orientation applied. Zoom and pan
-are deferred. Very small subjects remain limited by the displayed image resolution.
+Images fit the editor without cropping, with EXIF orientation applied. All editing tools work at every zoom level.
 Box coordinates are stored in full-resolution oriented image space, not screen pixels.
 
 ## Autosave and completion
@@ -132,4 +148,4 @@ Annotation models, geometry, persistence, coordination, and services are separat
 Tk. Indexed tracking inspection avoids whole-manifest cloning for ordinary box saves.
 Stable project/image/class/shape identities and content-bound documents provide the
 internal contract for a future dataset-creation tool. YOLO export, generated text/YAML,
-image-copy exports, automatic detection, zoom/pan, and other annotation types are deferred.
+image-copy exports, automatic detection, and other annotation types are deferred.

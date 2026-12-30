@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from PIL import Image, ImageTk
+from viewport import Viewport
 from image_store import ImageStore
 from image_paths import safe_path
 from image_details_ui import show_image_details
@@ -505,21 +506,12 @@ class MasterDatasetUI:
         ttk.Button(actions, text='Open Image Externally', command=self._open_external).pack(side='right')
         self.status = tk.StringVar(value='Loading image…')
         ttk.Label(shell, textvariable=self.status, foreground=MUTED, wraplength=820).pack(anchor='w', pady=(0, 6))
-        self.viewer = tk.Frame(shell, bg='#111214')
-        self.viewer.pack(fill='both', expand=True)
+        self.viewport = Viewport(shell)
+        self.viewer = self.viewport.canvas
         self.image_label = tk.Label(self.viewer, text='Loading…', bg='#111214', fg=MUTED, wraplength=700)
         self.image_label.place(relx=.5, rely=.5, anchor='center')
         self.render_request = 0
-        self.viewer.bind('<Configure>', self._viewer_configure)
         self._later(20, self._render_viewer)
-
-    def _viewer_configure(self, event):
-        if self.disposed or self.app.app_state not in ('master_dataset_image', 'image_details') or event.widget is not self.viewer:
-            return
-        if self.resize_job:
-            self.root.after_cancel(self.resize_job)
-            self.timers.discard(self.resize_job)
-        self.resize_job = self._later(120, self._render_viewer)
 
     def _render_viewer(self):
         if self.disposed or self.app.app_state not in ('master_dataset_image', 'image_details') or not self.viewer.winfo_exists():
@@ -529,10 +521,9 @@ class MasterDatasetUI:
         request = self.render_request
         self.pending.clear()  # Only the latest viewport request should wait for a worker.
         entry = self.current_entry
-        size = max(100, self.viewer.winfo_width() - 24), max(100, self.viewer.winfo_height() - 24)
         def work():
             try:
-                return decode_preview(self.project.folder, entry, size), None, True
+                return decode_preview(self.project.folder, entry, None), None, True
             except Exception as error:
                 try:
                     path = safe_path(self.project.folder, entry.relative_path)
@@ -553,9 +544,8 @@ class MasterDatasetUI:
                 return
             image, decode_error, accessible = result
             if image is not None:
-                self.photos['viewer'] = ImageTk.PhotoImage(image, master=self.root)
-                self.image_label.configure(image=self.photos['viewer'], text='')
-                image.close()
+                self.image_label.destroy()
+                self.viewport.load(image)
                 self.status.set('')
             else:
                 self.image_label.configure(image='', text=f'Unable to display this image.\n\n{decode_error}\n\nStored Image Details remain available.')

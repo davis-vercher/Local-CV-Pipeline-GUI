@@ -72,6 +72,11 @@ class IntakeUISmokeTests(unittest.TestCase):
                 self.assertEqual(app.app_state, "intake_sorting")
                 self.assertIsNotNone(intake.current_image)
                 self.assertIn("IMG0000001.jpg", intake.sort_filename.get())
+                intake.viewport.buttons[1].invoke()
+                root.update_idletasks()
+                self.assertGreater(intake.viewport.view.scale, intake.viewport.fit.scale)
+                intake.viewport.buttons[2].invoke()
+                self.assertEqual(intake.viewport.view, intake.viewport.fit)
                 identity = intake.current_item.image_id
                 digest = intake.current_item.sha256
                 intake._show_image_details()
