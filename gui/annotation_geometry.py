@@ -52,7 +52,7 @@ class ViewTransform:
 
     @classmethod
     def fit(cls, width, height, canvas_width, canvas_height):
-        scale = max(.000001, min(max(1, canvas_width) / width, max(1, canvas_height) / height))
+        scale = max(.000001, min(1, max(1, canvas_width) / width, max(1, canvas_height) / height))
         return cls(scale, (canvas_width - width * scale) / 2, (canvas_height - height * scale) / 2)
 
     def canvas(self, point):

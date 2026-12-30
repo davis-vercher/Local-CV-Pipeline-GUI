@@ -185,7 +185,7 @@ class AnnotationUITests(unittest.TestCase):
     def test_unfinished_filter_completion_next_crosses_gallery_page(self):
         ui = self.editor(49)
         ui.filter_name = 'Unfinished'
-        ui.mark_complete(True)
+        ui._handle_key(mock.Mock(keysym='Return', state=4))
         self.settle(ui)
         self.assertEqual(ui.image_index,50)
         ui._back_gallery()
@@ -273,6 +273,82 @@ class AnnotationUITests(unittest.TestCase):
         captions = [cell.winfo_children()[-1].cget('text') for _,cell,_ in ui.cells]
         self.assertTrue(all('Annotation status unavailable' in caption for caption in captions))
         self.assertFalse(store.path.exists())
+
+
+    def test_zoom_and_workflow_shortcuts(self):
+        ui = self.editor()
+        self.root.geometry('920x720')
+        self.root.update()
+        self.assertGreater(ui.canvas.winfo_height(), 80)
+        ui.viewport.zoom(100)
+        self.root.update()
+        self.assertEqual(ui.transform.scale, 4)
+        self.draw(ui)
+        self.settle(ui)
+        coords = ui.document.boxes[0].coordinates
+        ui.viewport.reset()
+        self.root.update()
+        self.assertEqual(ui.document.boxes[0].coordinates, coords)
+        self.assertEqual(len(ui.history), 1)
+        def key(name):
+            ui._handle_key(mock.Mock(keysym=name, state=4))
+            self.settle(ui)
+        key('Return')
+        self.assertEqual(ui.image_index, 1)
+        key('Return')
+        self.assertEqual(ui.image_index, 1)
+        ui._release_key(mock.Mock(keysym='Return'))
+        key('l')
+        self.assertEqual(ui.image_index, 0)
+        self.assertEqual(ui.document.state, 'complete')
+        self.assertEqual(ui.document.boxes[0].coordinates, coords)
+        key('n')
+        self.assertEqual(ui.image_index, 1)
+        self.assertEqual(ui.transform, ui.viewport.fit)
+
+    def test_auto_pan_cancel_and_commit(self):
+        from PIL import Image
+        from image_copy import fingerprint
+
+        manifest = self.tracking.load_manifest()
+        first = manifest.images[0]
+        path = self.project.folder / first.current_relative_path
+        with Image.new('RGB', (6000, 4000), 'white') as large:
+            large.paste('black', (3000, 2000, 3005, 2005))
+            large.save(path, quality=98)
+        first.sha256 = fingerprint(path)
+        first.encoded_size_bytes = path.stat().st_size
+        first.width, first.height = 6000, 4000
+        self.tracking.save_manifest(manifest)
+        ui = self.editor()
+        v = ui.viewport
+        self.assertEqual(v.size, (6000, 4000))
+        v.buttons[3].invoke()
+        self.root.update()
+        self.assertEqual(v.view.scale, 1)
+        v.zoom(4)
+        self.root.update()
+        self.assertEqual(v.view.scale, 4)
+        origin = v.view.image((40, 40))
+        ui.pointer_down(self.event(ui, origin))
+        edge = mock.Mock(x=v.area[0]-1, y=v.area[1]-1)
+        ui.pointer_move(edge)
+        self.assertIsNotNone(ui.edge_job)
+        ui.cancel_gesture()
+        self.assertIsNone(ui.edge_job)
+        self.assertFalse(ui.document.boxes)
+        ui.pointer_down(self.event(ui, origin))
+        before = v.view
+        ui.pointer_move(edge)
+        time.sleep(.04)
+        self.root.update()
+        self.assertLess(v.view.x, before.x)
+        self.assertLess(v.view.y, before.y)
+        ui.pointer_up(edge)
+        self.settle(ui)
+        self.assertIsNone(ui.edge_job)
+        self.assertEqual(len(ui.history), 1)
+        self.assertEqual(ui.document.boxes[0].coordinates[:2], origin)
 
 
 if __name__=='__main__': unittest.main()
