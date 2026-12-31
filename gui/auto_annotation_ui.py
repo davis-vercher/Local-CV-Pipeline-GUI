@@ -184,7 +184,9 @@ class BatchDialog:
             command=lambda v: self.percent.set(str(round(float(v)))),
         )
         self.slider.pack(side="left", padx=6)
-        ttk.Spinbox(row, from_=1, to=100, width=5, textvariable=self.percent).pack(side="left")
+        ttk.Spinbox(
+            row, from_=1, to=100, width=5, textvariable=self.percent, style="Confidence.TSpinbox"
+        ).pack(side="left")
         if self.retry_config:
             config = self.retry_config
             self.retry_config = None
@@ -197,6 +199,8 @@ class BatchDialog:
         self.percent.trace_add("write", self.update)
         self.summary = ttk.Label(self.body, wraplength=550)
         self.summary.pack(anchor="w", pady=8)
+        self.start_hint = ttk.Label(self.body, wraplength=550)
+        self.start_hint.pack(anchor="w")
 
     def update(self, *args):
         scope = self.scope.get()
@@ -233,7 +237,18 @@ class BatchDialog:
         valid = 1 <= value <= 100
         if valid and round(self.slider.get()) != value:
             self.slider.set(value)
-        enabled = self.worker and self.items and self.targets and valid
+        hint = ""
+        if scope == "Selected classes" and not names:
+            hint = "Select at least one class to continue."
+        elif not self.items:
+            hint = "No eligible images. Choose another scope or annotation status."
+        elif not self.targets:
+            hint = "Select at least one detection category to continue."
+        elif not valid:
+            hint = "Enter a whole number from 1 to 100 for confidence."
+        self.start_hint.configure(text=hint)
+        # The device label reports pending CUDA checks and GPU errors separately.
+        enabled = self.worker and not hint
         self.start.configure(state="normal" if enabled else "disabled")
 
     def launch(self):
