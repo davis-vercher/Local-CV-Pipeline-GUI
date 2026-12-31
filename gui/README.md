@@ -75,7 +75,10 @@ newer tracking versions are never overwritten by this version.
 
 See the [image tracking integration guide](../docs/IMAGE_TRACKING.md) for storage, recovery,
 service APIs, and development verification. Manual bounding boxes are available in
-Annotations. MegaDetector is not included in this release.
+Annotations. For automatic suggestions, run [setup_auto_annotation.bat](setup_auto_annotation.bat)
+once with 64-bit Python 3.10 and an NVIDIA CUDA GPU. This optional installer
+downloads several GB. The GUI and worker run offline. Open **Annotations → Auto Annotate**.
+See [setup, recovery and review](../docs/ANNOTATIONS.md#auto-annotate).
 
 ## Master Dataset Use
 

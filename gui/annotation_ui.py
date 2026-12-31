@@ -19,15 +19,17 @@ from master_dataset_services import load_dataset, PAGE_SIZE
 from master_dataset_ui import MasterDatasetUI, BG, SURFACE, ALT, TEXT, MUTED, ACCENT, DANGER, FONT
 
 
-FILTERS = ('All','Unfinished','Not Started','In Progress','Complete')
+FILTERS = ('All','Unfinished','Not Started','In Progress','Auto Annotated','No Detections','Complete')
 COLORS = ('#8b7cf6','#62b685','#f1b96a','#61b8e8','#ed8bb3','#b4cd68')
-STATE_NAMES = {'not_started':'Not Started','in_progress':'In Progress','complete':'Complete','unavailable':'Unavailable'}
+STATE_NAMES = {'auto_annotated':'Auto Annotated','no_detections':'No Detections','not_started':'Not Started','in_progress':'In Progress','complete':'Complete','unavailable':'Unavailable'}
 
 
 class AnnotationUI(MasterDatasetUI):
     gallery_state = 'annotation_gallery'
 
     def __init__(self, app, project, origin='tools', image_id=None):
+        self.auto_dialog = None
+        self.auto_selection = set()
         self.initial_image_id = image_id
         self.progress = AnnotationProgress()
         self.filter_name = 'All'
@@ -103,6 +105,7 @@ class AnnotationUI(MasterDatasetUI):
         row = ttk.Frame(shell)
         row.pack(fill='x',pady=(0,10))
         ttk.Button(row,text='Back to Master Dataset' if self.origin=='dataset' else 'Back to Project Tools',command=self._back_origin).pack(side='left')
+        ttk.Button(row,text='Auto Annotate',command=lambda:self.auto_open(None)).pack(side='left',padx=8)
         ttk.Button(row,text='Refresh',command=self.show_summary).pack(side='right')
         ttk.Button(row,text='Open Intake',command=self._open_intake).pack(side='right',padx=6)
         ttk.Label(shell,text=self._summary_text(),wraplength=820,foreground=MUTED if self.progress.available else DANGER).pack(anchor='w',pady=8)
@@ -119,10 +122,16 @@ class AnnotationUI(MasterDatasetUI):
             row.pack(fill='x',pady=4)
             ttk.Button(row,text=cls.name,command=lambda name=cls.name:self.open_class(name)).pack(side='left')
             caption = (f'{len(cls.images)} present managed • {states.count("complete")} Complete • '
+                       f'{states.count("auto_annotated")} Auto Annotated • {states.count("no_detections")} No Detections • '
                        f'{states.count("in_progress")} In Progress • {states.count("not_started")} Not Started')
             if not self.progress.available:
                 caption = f'{len(cls.images)} present managed • annotation status unavailable'
             ttk.Label(row,text=caption,foreground=MUTED,wraplength=620).pack(side='left',padx=12)
+
+    def auto_open(self,current):
+        from auto_annotation_ui import BatchDialog
+        if not self.auto_dialog:
+            self.auto_dialog = BatchDialog(self,current)
 
     def _show_load_error(self,error):
         shell = self._screen('annotation_summary','Annotations',self.project.name)
@@ -150,7 +159,7 @@ class AnnotationUI(MasterDatasetUI):
         if not self.progress.available: return True  # Unknown work must not be presented as Not Started.
         state = self.progress.states.get(entry.image_id,'not_started')
         if self.filter_name == 'All': return True
-        if self.filter_name == 'Unfinished': return state in ('not_started','in_progress','unavailable')
+        if self.filter_name == 'Unfinished': return state != 'complete'
         return STATE_NAMES.get(state) == self.filter_name
 
     def show_gallery(self,page=0,anchor=None):
@@ -163,9 +172,20 @@ class AnnotationUI(MasterDatasetUI):
                 if widget.winfo_class()=='TLabel':
                     widget.configure(text='No images match this filter. Choose All or another status.')
         # Reuse the existing bounded gallery; add annotation state to its captions.
+        selected = tk.StringVar()
+        def update_count():
+            selected.set(f'{len(self.auto_selection)} selected')
+        update_count()
         for entry,cell,_ in self.cells:
-            cell.configure(height=178)
-            caption = cell.winfo_children()[-1]
+            cell.configure(height=205)
+            flag = tk.BooleanVar(value=entry.image_id in self.auto_selection)
+            def toggle(key=entry.image_id,var=flag):
+                (self.auto_selection.add if var.get() else self.auto_selection.discard)(key)
+                update_count()
+            check = ttk.Checkbutton(cell,text='Select',variable=flag,command=toggle)
+            check.pack(side='bottom')
+            caption = cell.winfo_children()[-2]
+            caption.lift()
             caption.configure(text=f'{entry.name}\n{STATE_NAMES.get(self.progress.states.get(entry.image_id,"not_started"))} • '
                                    f'{self.progress.box_counts.get(entry.image_id,0)} boxes')
             if not self.progress.available:
@@ -185,7 +205,13 @@ class AnnotationUI(MasterDatasetUI):
             self.filter_name = combo.get()
             self.show_gallery(0)
         combo.bind('<<ComboboxSelected>>',changed)
-        ttk.Label(row,text=self._summary_text().split('\n')[0],foreground=MUTED,wraplength=600).pack(side='left')
+        ttk.Button(row,text='Auto Annotate',command=lambda:self.auto_open(self.class_name)).pack(side='left')
+        ttk.Label(row,textvariable=selected).pack(side='left',padx=5)
+        def clear_selection():
+            self.auto_selection.clear()
+            self.show_gallery(self.page,self.anchor)
+        ttk.Button(row,text='Clear Selection',command=clear_selection).pack(side='left',padx=4)
+        ttk.Label(row,text=self._summary_text().split('\n')[0],foreground=MUTED,wraplength=320).pack(side='left')
 
     def _show_image(self):
         entry = self.current_entry
@@ -311,9 +337,12 @@ class AnnotationUI(MasterDatasetUI):
             x1,y1 = self.transform.canvas(box.coordinates[:2])
             x2,y2 = self.transform.canvas(box.coordinates[2:])
             color = COLORS[sum(box.class_id.encode())%len(COLORS)]
+            ai = box.batch_id and not box.adjusted
+            if ai: color = '#55b5ff'
             selected = box.shape_id == self.selected_id
-            self.canvas.create_rectangle(x1,y1,x2,y2,outline='#ffffff' if selected else color,width=3 if selected else 2,tags='boxes')
+            self.canvas.create_rectangle(x1,y1,x2,y2,outline='#ffffff' if selected else color,width=3 if selected else 2,dash=(6,3) if ai else (),tags='boxes')
             label = f'{index+1}: {self._class_names.get(box.class_id,"Unavailable class")}'
+            if box.ai_label: label += '  '+box.ai_label
             self.canvas.create_text(max(1,min(self.canvas.winfo_width()-100,x1)),max(1,y1-17),text=label,
                                     fill=color,anchor='nw',tags='boxes',font=(FONT,9,'bold'))
             if selected:
@@ -324,7 +353,7 @@ class AnnotationUI(MasterDatasetUI):
     def _update_list(self):
         self.box_list.delete(0,'end')
         for index,box in enumerate(self.document.boxes):
-            self.box_list.insert('end',f'{index+1}. {self._class_names.get(box.class_id,"Unavailable class")}')
+            self.box_list.insert('end',f'{index+1}. {box.ai_label} {self._class_names.get(box.class_id,"Unavailable class")}')
             if box.shape_id == self.selected_id:
                 self.box_list.selection_set(index)
                 self.box_list.see(index)
@@ -424,11 +453,14 @@ class AnnotationUI(MasterDatasetUI):
     def _change_boxes(self,boxes,history=True):
         if self.paused or tuple(boxes)==self.document.boxes: return
         if history:
+            previous = {b.shape_id:b for b in self.document.boxes}
+            boxes = tuple(replace(b,adjusted=True) if b.batch_id and b!=previous.get(b.shape_id)
+                          else b for b in boxes)
             del self.history[self.history_index:]
             self.history.append((self.document.boxes,tuple(boxes)))
             self.history = self.history[-100:]
             self.history_index = len(self.history)
-        self.document = replace(self.document,boxes=tuple(boxes),state='in_progress',completed_at=None)
+        self.document = replace(self.document,boxes=tuple(boxes),state='in_progress',completed_at=None,batch_id=None)
         self._queue_save()
         self._update_list()
         self._draw_boxes()
@@ -583,7 +615,7 @@ class AnnotationUI(MasterDatasetUI):
     def mark_complete(self,advance=False):
         if not self.session: return
         def complete():
-            self.document = replace(self.document,state='complete',completed_at=utc_now_iso())
+            self.document = replace(self.document,state='complete',completed_at=utc_now_iso(),batch_id=None)
             self._queue_save()
             self._update_list()
             if advance: self._barrier(lambda:self._navigate_ready(1))
@@ -636,6 +668,9 @@ class AnnotationUI(MasterDatasetUI):
         self._barrier(leave,checkpoint=True)
 
     def request_exit(self,callback):
+        if self.auto_dialog:
+            self.auto_dialog.request_exit(callback)
+            return
         self._barrier(lambda:(self.app._dispose_annotations(),callback()),checkpoint=True)
 
     def confirm_close(self):
@@ -679,7 +714,7 @@ class AnnotationUI(MasterDatasetUI):
         row = ttk.Frame(shell)
         row.pack(fill='x',pady=6)
         self.backup_text = tk.StringVar(value=self._backup_caption())
-        ttk.Label(row,textvariable=self.backup_text,foreground=MUTED,wraplength=600).pack(side='left')
+        ttk.Label(row,textvariable=self.backup_text,foreground=MUTED,wraplength=320).pack(side='left')
         ttk.Button(row,text='Retry Backup',command=lambda:self._request_backup(True)).pack(side='right')
         ttk.Button(row,text='Restore Annotation Backup',command=self.restore_dialog).pack(side='right',padx=5)
         store = AnnotationStore(self.store)

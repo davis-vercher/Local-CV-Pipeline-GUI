@@ -9,6 +9,69 @@ Only managed JPEGs assigned to direct Intake class folders can be annotated.
 Unsorted imports must be classified first. Unregistered files, unsafe links, and
 missing/unreadable files do not become annotation targets automatically.
 
+## Auto Annotate
+
+Open **Annotations → Auto Annotate** from the class browser or a class gallery.
+The optional detector runs locally and leaves every result awaiting human review.
+Manual editing, reviewing previous results and undoing saved batches work without a GPU.
+
+### One-time setup
+
+On Windows, install 64-bit Python 3.10 and a current NVIDIA driver. Run
+[setup_auto_annotation.bat](../gui/setup_auto_annotation.bat) with internet access.
+Allow several GB for downloads and additional space for installation and pip's cache.
+The installer uses the [hashed dependency list](../gui/detector.lock) and
+[official MDv5a weights](https://github.com/agentmorris/MegaDetector/releases/tag/v5.0).
+The model URL and SHA-256 are pinned in detector_client.py. Check upstream terms,
+including the GPL-3.0-only megadetector-yolov5 package, before redistribution.
+
+Setup creates a separate environment in `%LOCALAPPDATA%/OutdoorVisionCV/detector/`.
+The app data override also applies here. A successful CUDA test switches active.txt
+to the new folder. Earlier installations remain available. Setup is the only
+online step. The base desktop requirements are unchanged.
+
+If Start stays disabled, check the message beneath the controls. For missing or
+damaged weights run setup again. For a CUDA error check the NVIDIA driver, close
+other GPU-heavy programs and retry. A failed GPU check prevents inference.
+The app never switches to CPU detection. A stopped worker can be retried through
+Auto Annotate after correcting the problem.
+
+### Run and review
+
+1. Choose the project, selected classes, the entire current class or selected images.
+   Use **Select** on individual gallery cards across pages and classes. **Clear Selection**
+   clears the whole selection. Check the scope before starting. Gallery filters do
+   not narrow a class or project batch.
+2. Leave **Not Started** selected for new work. **Untouched AI results only** reruns
+   previous suggestions. **Both** includes both groups. A successful rerun replaces
+   all earlier suggestions on that image, including when nothing passes the new
+   threshold. Edited and completed images are protected.
+3. Adjust confidence from 1–100% (default 20%). Lower thresholds admit more suggestions.
+   Every qualifying animal inherits the image folder class. Correct mixed species
+   manually. Select a class beside People or Vehicles to include that category.
+4. Start detection. Editing is blocked while the progress window runs. Pause finishes
+   the current image and releases the editor. Open Auto Annotate again to resume
+   after pausing or restarting. Changed items are skipped. Cancel retains saved work.
+   The summary lists skips and failures and lets you select failed images for retry.
+5. Review **Auto Annotated** and **No Detections** in each class. Both are included
+   in Unfinished. Dashed blue boxes show model confidence. Adjusted boxes display
+   the original score as historical information. An edit puts the image In Progress,
+   even after reversing that edit. Only **Mark Complete** or **Mark Complete & Next**
+   counts toward Home progress. Check empty images for misses before completing.
+
+### Undo and recovery
+
+**Undo Batch** reverses untouched results from the latest batch with saved work.
+Cancel any paused batch first. Review the counts before confirming. New results
+return to Not Started and reruns recover earlier suggestions. Edited, completed
+or conflicting records are protected. The first save of a newer batch replaces
+the previous undo opportunity. Per-image Ctrl+Z remains separate.
+
+The first write upgrades an existing version 1 database transactionally and saves
+a validated pre-v2 snapshot next to the private database. Older builds cannot
+edit version 2 stores. Restore accepts validated older backups, upgrades a staged
+copy and cancels pending plans. Start a fresh batch after restoring.
+
 ## Draw and edit boxes
 
 - **Draw Box (D):** drag anywhere inside the image to create a rectangle. Every
@@ -104,6 +167,21 @@ do not merge records. The editor verifies source bytes against Intake fingerprin
 changed content is blocked, preserving saved boxes.
 
 ## Development verification
+
+Run `python -m unittest discover` from gui. For an installed detector set
+`OVCV_GPU_TEST=1` and run `python -m unittest test_auto_annotation.BatchTests.test_installed_detector`.
+That test uses a local sample portrait packaged with Matplotlib, re-encoded with
+each of the eight EXIF orientations. It requires no project data.
+
+Auto Annotate verification on Windows used Python 3.14 for the GUI and an isolated
+Python 3.10 worker with MegaDetector 10.0.30, MDv5a v5a.0.1, PyTorch 2.8.0+cu128,
+torchvision 0.23.0+cu128 and a GeForce RTX 5070 Ti. The default suite ran 154 tests
+with two skips and no failures. The opt-in GPU test passed separately. The sample
+portrait produced a person detection at 0.683 and peak PyTorch allocation of
+886,131,200 bytes. Three synthetic 120 × 80 blank images produced three empty
+results in 0.18 seconds after startup, excluding the final backup. CUDA disabled
+produced a blocking warning. These smoke tests do not measure wildlife accuracy,
+review effort, representative throughput or RTX 4070 Ti performance.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s gui -p "test_*.py" -v

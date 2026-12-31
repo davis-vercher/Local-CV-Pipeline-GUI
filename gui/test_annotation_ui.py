@@ -94,6 +94,41 @@ class AnnotationUITests(unittest.TestCase):
         ui.pointer_move(self.event(ui,end))
         ui.pointer_up(self.event(ui,end))
 
+    def test_batch_selection_review_and_completion(self):
+        self.app._open_annotations(self.project)
+        ui = self.app.annotation_ui
+        self.settle(ui)
+        ui.open_class('Hog')
+        self.settle(ui)
+        check = next(w for w in ui.cells[0][1].winfo_children() if w.winfo_class()=='TCheckbutton')
+        check.invoke()
+        ui.show_gallery(1)
+        self.settle(ui)
+        self.assertEqual(len(ui.auto_selection),1)
+        with mock.patch('auto_annotation_ui.Worker') as factory, mock.patch('tkinter.messagebox.askyesno',return_value=True):
+            worker = factory.return_value
+            worker.device = 'Test GPU'
+            worker.detect.return_value = dict(dimensions=[120,80,1,120,80],detections=[['animal',.9,.2,.2,.5,.5]])
+            ui.auto_open('Hog')
+            self.settle(ui)
+            dialog = ui.auto_dialog
+            dialog.scope.set('Selected images')
+            dialog.update()
+            self.assertEqual(len(dialog.items),1)
+            dialog.start.invoke()
+            self.settle(ui)
+            self.assertEqual(worker.detect.call_count,1)
+            dialog.dismiss('Hog','Auto Annotated')
+            self.settle(ui)
+        self.assertEqual(len(ui.class_data.images),1)
+        ui.open_image(0)
+        self.settle(ui)
+        self.assertIn('AI 90.0%',ui.box_list.get(0))
+        ui.mark_complete()
+        self.settle(ui)
+        self.assertEqual(ui.document.state,'complete')
+        self.assertEqual(annotation_progress(ui.store,self.project.folder).complete,1)
+
     def test_draw_resize_move_delete_history_completion_and_home_bar(self):
         ui = self.editor()
         self.draw(ui)

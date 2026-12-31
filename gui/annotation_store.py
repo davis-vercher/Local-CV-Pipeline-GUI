@@ -35,6 +35,37 @@ CREATE TABLE intent(singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TE
 PRAGMA user_version=1;
 '''
 
+UPGRADE = (
+    'CREATE TABLE batches(id TEXT PRIMARY KEY, created TEXT NOT NULL, settings TEXT NOT NULL, '
+    'status TEXT NOT NULL, undoable INTEGER NOT NULL DEFAULT 0, elapsed REAL NOT NULL DEFAULT 0)',
+    'CREATE UNIQUE INDEX one_undo ON batches(undoable) WHERE undoable=1',
+    "CREATE UNIQUE INDEX one_active ON batches((1)) WHERE status IN ('running','paused','interrupted')",
+    'CREATE TABLE batch_items(batch TEXT REFERENCES batches, image TEXT, plan TEXT NOT NULL, '
+    "status TEXT NOT NULL DEFAULT 'pending', attempt TEXT, error TEXT, revision INTEGER, "
+    'count INTEGER, prior TEXT, PRIMARY KEY(batch,image))',
+    'ALTER TABLE documents ADD COLUMN batch_id TEXT REFERENCES batches',
+    'ALTER TABLE boxes ADD COLUMN category TEXT',
+    'ALTER TABLE boxes ADD COLUMN confidence REAL',
+    'ALTER TABLE boxes ADD COLUMN model TEXT',
+    'ALTER TABLE boxes ADD COLUMN batch_id TEXT REFERENCES batches',
+    'ALTER TABLE boxes ADD COLUMN adjusted INTEGER NOT NULL DEFAULT 0 CHECK(adjusted IN (0,1))',
+    'PRAGMA user_version=2',
+)
+
+
+def upgrade(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] == 1:
+        for statement in UPGRADE:
+            db.execute(statement)
+
+
+def read_box(r):
+    fields = dict(r)
+    return BoundingBox(r['shape_id'], r['class_id'], (r['xmin'], r['ymin'], r['xmax'], r['ymax']),
+                       r['type'], fields.get('category'), fields.get('confidence'), fields.get('model'),
+                       fields.get('batch_id'), bool(fields.get('adjusted')))
+
+
 
 def identity(path):
     info = path.stat()
@@ -105,7 +136,7 @@ class AnnotationStore:
 
     def _metadata(self, db):
         try:
-            if db.execute('PRAGMA user_version').fetchone()[0] != 1:
+            if db.execute('PRAGMA user_version').fetchone()[0] not in (1,2):
                 raise AnnotationError('Unsupported annotation version. Use a compatible application; existing files were preserved.')
             data = dict(db.execute('SELECT key,value FROM metadata'))
             if data.get('project_id') != self.project_id: raise AnnotationError('Annotations belong to another project.')
@@ -128,6 +159,17 @@ class AnnotationStore:
                 raise AnnotationError('Annotation store identity differs from its initialization records.')
             if not allow_intent and db.execute('SELECT 1 FROM intent').fetchone():
                 raise AnnotationError('An interrupted class operation needs recovery. Open Intake to continue.')
+            if write and db.execute('PRAGMA user_version').fetchone()[0] == 1:
+                with self.lock, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if db.execute('PRAGMA user_version').fetchone()[0] == 1:
+                        snapshot = self.folder / f'pre-v2-{uuid4().hex[:8]}.sqlite3'
+                        with closing(self._open()) as src, closing(sqlite3.connect(snapshot)) as out:
+                            src.backup(out)
+                        with closing(self._open(snapshot)) as check:
+                            self.validate_database(check, allow_intent=allow_intent)
+                        upgrade(db)
+                        self.validate_database(db, allow_intent=allow_intent)
             try:
                 yield db
             except sqlite3.Error as error:
@@ -161,6 +203,7 @@ class AnnotationStore:
                 db.execute('PRAGMA synchronous=FULL')
                 db.executescript(SCHEMA)
                 with db:
+                    upgrade(db)
                     db.executemany('INSERT INTO metadata VALUES (?,?)',
                                    [('project_id',self.project_id), ('store_id',store_id),
                                     ('generation',generation), ('revision','0')])
@@ -236,11 +279,10 @@ class AnnotationStore:
 
     def _document(self, db, row):
         source = SourceBinding(**json.loads(row['source']))
-        boxes = tuple(BoundingBox(r['shape_id'],r['class_id'],
-                                  (r['xmin'],r['ymin'],r['xmax'],r['ymax']),r['type'])
+        boxes = tuple(read_box(r)
                       for r in db.execute('SELECT * FROM boxes WHERE image_id=? ORDER BY position', (row['image_id'],)))
         doc = AnnotationDocument(row['image_id'],source,boxes,row['state'],row['revision'],
-                                 row['modified_at'],row['completed_at'])
+                                 row['modified_at'],row['completed_at'],dict(row).get('batch_id'))
         doc.validate()
         return doc
 
@@ -257,27 +299,31 @@ class AnnotationStore:
             return meta['store_id'], meta['generation']
 
     def save_document(self, doc, expected_revision, token):
-        doc.validate()
-        if doc.state == 'not_started': raise ValueError('Viewing an image must not persist an empty document.')
         with self.lock, self.connect(write=True) as db, db:
-            meta = self._metadata(db)
-            if tuple(token) != (meta['store_id'],meta['generation']):
-                raise AnnotationConflict('Annotation storage was restored. Reopen this image before editing.')
-            row = db.execute('SELECT revision FROM documents WHERE image_id=?', (doc.image_id,)).fetchone()
-            revision = row[0] if row else 0
-            if revision != expected_revision: raise AnnotationConflict('This annotation changed. Reopen it before saving.')
-            active = {r[0] for r in db.execute('SELECT class_id FROM classes WHERE active=1')}
-            if any(box.class_id not in active for box in doc.boxes): raise AnnotationError('A box refers to an unavailable class.')
-            now = utc_now_iso()
-            saved = replace(doc,revision=revision+1,modified_at=now)
-            db.execute('INSERT INTO documents VALUES (?,?,?,?,?,?) ON CONFLICT(image_id) DO UPDATE SET '
-                       'source=excluded.source,state=excluded.state,revision=excluded.revision,'
-                       'modified_at=excluded.modified_at,completed_at=excluded.completed_at',
-                       (doc.image_id,json.dumps(asdict(doc.source)),doc.state,saved.revision,now,doc.completed_at))
-            db.execute('DELETE FROM boxes WHERE image_id=?', (doc.image_id,))
-            db.executemany('INSERT INTO boxes VALUES (?,?,?,?,?,?,?,?,?)',
-                           [(b.shape_id,doc.image_id,b.class_id,b.type,*b.coordinates,i) for i,b in enumerate(doc.boxes)])
-            self._advance(db)
+            db.execute('BEGIN IMMEDIATE')
+            return self.write_document(db, doc, expected_revision, token)
+
+    def write_document(self, db, doc, expected_revision, token):
+        doc.validate()
+        if doc.state == 'not_started': raise ValueError('Cannot persist an empty initial document.')
+        meta = self._metadata(db)
+        if tuple(token) != (meta['store_id'],meta['generation']):
+            raise AnnotationConflict('Annotation storage was restored. Reopen this image before editing.')
+        row = db.execute('SELECT revision FROM documents WHERE image_id=?', (doc.image_id,)).fetchone()
+        revision = row[0] if row else 0
+        if revision != expected_revision: raise AnnotationConflict('This annotation changed. Reopen it before saving.')
+        active = {r[0] for r in db.execute('SELECT class_id FROM classes WHERE active=1')}
+        if any(box.class_id not in active for box in doc.boxes): raise AnnotationError('A box refers to an unavailable class.')
+        now = utc_now_iso()
+        saved = replace(doc,revision=revision+1,modified_at=now)
+        db.execute('INSERT INTO documents(image_id,source,state,revision,modified_at,completed_at,batch_id) VALUES (?,?,?,?,?,?,?) ON CONFLICT(image_id) DO UPDATE SET '
+                   'source=excluded.source,state=excluded.state,revision=excluded.revision,'
+                   'modified_at=excluded.modified_at,completed_at=excluded.completed_at,batch_id=excluded.batch_id',
+                   (doc.image_id,json.dumps(asdict(doc.source)),doc.state,saved.revision,now,doc.completed_at,doc.batch_id))
+        db.execute('DELETE FROM boxes WHERE image_id=?', (doc.image_id,))
+        db.executemany('INSERT INTO boxes(shape_id,image_id,class_id,type,xmin,ymin,xmax,ymax,position,category,confidence,model,batch_id,adjusted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       [(b.shape_id,doc.image_id,b.class_id,b.type,*b.coordinates,i,b.category,b.confidence,b.model,b.batch_id,b.adjusted) for i,b in enumerate(doc.boxes)])
+        self._advance(db)
         return saved
 
     def summaries(self):
@@ -288,16 +334,20 @@ class AnnotationStore:
             sources = {}
             for image_id,row in docs.items():
                 source = SourceBinding(**json.loads(row['source']))
-                AnnotationDocument(image_id,source,(),row['state'],row['revision'],row['modified_at'],row['completed_at']).validate()
+                source.validate()
                 sources[image_id] = source
             counts = dict(db.execute('SELECT image_id,count(*) FROM boxes GROUP BY image_id'))
             classes = tuple(self._class(r) for r in db.execute('SELECT * FROM classes'))
             refs = {}
+            grouped = {}
             for r in db.execute('SELECT * FROM boxes'):
                 if r['image_id'] not in sources: raise AnnotationError('A box has no owning image annotation document.')
-                BoundingBox(r['shape_id'],r['class_id'],(r['xmin'],r['ymin'],r['xmax'],r['ymax']),r['type']).validate(sources[r['image_id']])
+                grouped.setdefault(r['image_id'], []).append(read_box(r))
                 refs.setdefault(r['image_id'],set()).add(r['class_id'])
-            for image_id, row in docs.items(): row['class_ids'] = refs.get(image_id,set())
+            for image_id, row in docs.items():
+                AnnotationDocument(image_id,sources[image_id],grouped.get(image_id,()),row['state'],
+                                   row['revision'],row['modified_at'],row['completed_at'],row.get('batch_id')).validate()
+                row['class_ids'] = refs.get(image_id,set())
             return docs,counts,classes,(meta['store_id'],meta['generation'],int(meta['revision']))
 
     def pending(self):
@@ -349,16 +399,53 @@ class AnnotationStore:
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', ('last_library_operation',operation_id))
             self._advance(db)
 
-    def validate_database(self, db):
+    def validate_database(self, db, allow_intent=False):
         self._metadata(db)
         if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok' or db.execute('PRAGMA foreign_key_check').fetchone():
             raise AnnotationError('Annotation backup failed integrity validation.')
-        if db.execute('SELECT 1 FROM intent').fetchone(): raise AnnotationError('A backup contains unfinished class work.')
+        if not allow_intent and db.execute('SELECT 1 FROM intent').fetchone(): raise AnnotationError('A backup contains unfinished class work.')
         for row in db.execute('SELECT * FROM classes'):
             uuid_value(row['class_id'])
             if row['name_key'] != row['name'].casefold() or row['relative_path'] != f"intake/sorted/{row['name']}":
                 raise AnnotationError('Invalid class record.')
         for row in db.execute('SELECT * FROM documents'): self._document(db,row)
+        if db.execute('PRAGMA user_version').fetchone()[0] == 2:
+            try:
+                self.validate_journal(db)
+            except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                raise AnnotationError('Invalid Auto Annotate journal.') from exc
+
+    def validate_journal(self, db):
+        from auto_annotation import unpack, AI
+        batches = set()
+        for row in db.execute('SELECT * FROM batches'):
+            uuid_value(row['id'])
+            batches.add(row['id'])
+            settings = json.loads(row['settings'])
+            if (settings['project'] != self.project_id or not 0.01 <= settings['threshold'] <= 1
+                    or not settings['targets'] or not set(settings['targets']) <= {'animal','person','vehicle'}
+                    or row['status'] not in ('running','interrupted','paused','cancelled','finished','undone')):
+                raise ValueError('Invalid batch settings.')
+            for key,target in settings['targets'].items():
+                if key != 'animal': uuid_value(target)
+        for row in db.execute('SELECT * FROM batch_items'):
+            uuid_value(row['image'])
+            plan = json.loads(row['plan'])
+            uuid_value(plan['folder'])
+            if row['status'] not in (*AI,'pending','working','failed','cancelled','skipped'):
+                raise ValueError('Unknown item state.')
+            if row['status'] in AI:
+                if row['revision'] != plan['revision']+1 or (row['count']>0)!=(row['status']==AI[0]):
+                    raise ValueError('Bad result revision or count.')
+            if row['prior'] is not None:
+                prior = unpack(row['prior'])
+                if prior and (prior.batch_id not in batches or prior.image_id!=row['image']
+                              or prior.revision!=plan['revision'] or prior.state not in AI):
+                    raise ValueError('Invalid previous result.')
+        if db.execute('''SELECT 1 FROM documents d LEFT JOIN batch_items i
+                ON i.batch=d.batch_id AND i.image=d.image_id WHERE d.batch_id IS NOT NULL
+                AND (i.image IS NULL OR i.status<>d.state) LIMIT 1''').fetchone():
+            raise ValueError('Missing source batch item.')
 
     def backups(self):
         if not self.backup_folder.exists(): return ()
@@ -437,7 +524,7 @@ class AnnotationStore:
             if self.path.exists():
                 try:
                     with closing(self._open()) as active:
-                        if active.execute('PRAGMA user_version').fetchone()[0] > 1:
+                        if active.execute('PRAGMA user_version').fetchone()[0] > 2:
                             raise AnnotationError('A newer annotation version cannot be downgraded through Restore. Use a compatible application.')
                 except sqlite3.DatabaseError:
                     pass  # Corrupt current-version bytes may be archived by explicit restoration.
@@ -482,6 +569,10 @@ class AnnotationStore:
                     staging.unlink()  # Only a validated snapshot at the recorded private staging path.
                 with closing(sqlite3.connect(staging)) as output: db.backup(output)
             with closing(self._open(staging,write=True)) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                upgrade(db)
+                db.execute("UPDATE batches SET status='cancelled' WHERE status IN ('running','paused','interrupted')")
+                self.validate_database(db)
                 db.execute("UPDATE metadata SET value=? WHERE key='generation'", (intent['generation'],))
                 self._advance(db)
             archive = self.folder / intent['archive']
