@@ -48,6 +48,16 @@ class BoundingBox:
     class_id: str
     coordinates: tuple
     type: str = 'bbox'
+    category: str | None = None
+    confidence: float | None = None
+    model: str | None = None
+    batch_id: str | None = None
+    adjusted: bool = False
+
+    @property
+    def ai_label(self):
+        if not self.batch_id: return ''
+        return ('AI original' if self.adjusted else 'AI') + f' {self.confidence:.1%}'
 
     def __post_init__(self):
         object.__setattr__(self,'coordinates',tuple(self.coordinates))
@@ -60,6 +70,13 @@ class BoundingBox:
         uuid_value(self.shape_id)
         uuid_value(self.class_id)
         if self.type != 'bbox': raise ValueError('Unsupported annotation type; existing data was preserved.')
+        if self.batch_id is not None:
+            uuid_value(self.batch_id)
+            if (self.category not in ('animal','person','vehicle') or not self.model or
+                    type(self.confidence) not in (int,float) or not 0 <= self.confidence <= 1):
+                raise ValueError('Invalid detector provenance.')
+        elif self.adjusted or any(v is not None for v in (self.model,self.confidence,self.category)):
+            raise ValueError('Incomplete detector provenance.')
         validate_rectangle(self.coordinates, source.width, source.height)
 
 
@@ -72,6 +89,7 @@ class AnnotationDocument:
     revision: int = 0
     modified_at: str | None = None
     completed_at: str | None = None
+    batch_id: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self,'boxes',tuple(self.boxes))
@@ -79,12 +97,19 @@ class AnnotationDocument:
     def validate(self):
         uuid_value(self.image_id)
         self.source.validate()
-        if self.state not in ('not_started', 'in_progress', 'complete'):
+        if self.state not in ('not_started', 'in_progress', 'complete', 'auto_annotated', 'no_detections'):
             raise ValueError('Unknown annotation state.')
         if type(self.revision) is not int or self.revision < 0: raise ValueError('Invalid annotation revision.')
         if self.modified_at: timestamp(self.modified_at)
         if self.completed_at: timestamp(self.completed_at)
         if (self.state == 'complete') != bool(self.completed_at): raise ValueError('Completion timestamp disagrees with state.')
+        if self.state in ('auto_annotated','no_detections'):
+            uuid_value(self.batch_id)
+            if bool(self.boxes) != (self.state == 'auto_annotated') or any(
+                    b.batch_id != self.batch_id or b.adjusted for b in self.boxes):
+                raise ValueError('Inconsistent automatic annotation.')
+        elif self.batch_id is not None:
+            raise ValueError('Only untouched results can belong to a batch.')
         ids = set()
         for box in self.boxes:
             box.validate(self.source)

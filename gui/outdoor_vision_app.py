@@ -209,6 +209,16 @@ class OutdoorVisionApp:
             padding=7,
         )
         style.configure(
+            "Confidence.TSpinbox",
+            fieldbackground=SURFACE_ALT,
+            background=SURFACE_ALT,
+            foreground=TEXT,
+            insertcolor=TEXT,
+            arrowcolor=TEXT,
+            bordercolor=BORDER,
+            padding=5,
+        )
+        style.configure(
             "TCombobox",
             fieldbackground=SURFACE_ALT,
             background=SURFACE_ALT,
