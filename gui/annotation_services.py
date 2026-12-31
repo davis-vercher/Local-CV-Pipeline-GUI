@@ -148,11 +148,13 @@ def open_editor(tracking, root, entry, preview_size=(1800,1800)):
             orientation = source.getexif().get(274,1)
             orientation = orientation if type(orientation) is int and orientation in range(1,9) else 1
             width,height = ((encoded_height,encoded_width) if orientation in (5,6,7,8) else source.size)
-            source.draft('RGB',preview_size)
+            if preview_size:
+                source.draft('RGB',preview_size)
             oriented = ImageOps.exif_transpose(source)
             preview = oriented.convert('RGB')
             oriented.close()
-            preview.thumbnail(preview_size,Image.Resampling.LANCZOS)
+            if preview_size:
+                preview.thumbnail(preview_size,Image.Resampling.LANCZOS)
         try:
             if observation(path) != before: raise AnnotationError('Image changed while loading. Refresh before editing.')
             binding = SourceBinding(current.sha256,encoded_width,encoded_height,orientation,width,height,before)

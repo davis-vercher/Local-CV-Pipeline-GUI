@@ -189,11 +189,12 @@ def decode_preview(root, entry, size):
     with Image.open(path) as source:
         if source.format != 'JPEG':
             raise ValueError('The tracked file is no longer a JPEG.')
-        source.draft('RGB', size)
+        if size:
+            source.draft('RGB', size)
         display = ImageOps.exif_transpose(source).convert('RGB')
-        display.thumbnail(size, Image.Resampling.LANCZOS)
-        result = display.copy()
-        display.close()
+        if size:
+            display.thumbnail(size, Image.Resampling.LANCZOS)
+        result = display
     if observation(path) != entry.observed:
         result.close()
         raise ManifestError('The image changed while loading. Refresh the gallery.')

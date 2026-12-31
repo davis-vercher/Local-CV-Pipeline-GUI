@@ -11,7 +11,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
-from PIL import Image, ImageOps, ImageTk
+from PIL import Image, ImageOps
+from viewport import Viewport
 
 from app_models import ProjectRecord
 from image_models import UnsupportedManifest
@@ -76,8 +77,6 @@ class IntakeUI:
         self.worker_queue: queue.Queue[tuple[str, Any]] | None = None
         self.poll_job: str | None = None
         self.key_binding: str | None = None
-        self.resize_job: str | None = None
-        self.current_photo: ImageTk.PhotoImage | None = None
         self.current_image: Image.Image | None = None
         self.undo_history: list[ClassificationRecord] = []
         self.session_total = 0
@@ -130,13 +129,9 @@ class IntakeUI:
         if self.poll_job:
             self.root.after_cancel(self.poll_job)
             self.poll_job = None
-        if self.resize_job:
-            self.root.after_cancel(self.resize_job)
-            self.resize_job = None
         if self.key_binding:
             self.root.unbind("<KeyPress>", self.key_binding)
             self.key_binding = None
-        self.current_photo = None
         self.current_image = None
         self.app._clear_root()
 
@@ -149,13 +144,9 @@ class IntakeUI:
         if self.poll_job:
             self.root.after_cancel(self.poll_job)
             self.poll_job = None
-        if self.resize_job:
-            self.root.after_cancel(self.resize_job)
-            self.resize_job = None
         if self.key_binding:
             self.root.unbind("<KeyPress>", self.key_binding)
             self.key_binding = None
-        self.current_photo = None
         self.current_image = None
 
     def _screen(self, title: str, subtitle: str = "") -> ttk.Frame:
@@ -887,11 +878,10 @@ class IntakeUI:
         tk.Label(info, textvariable=self.sort_filename, bg=SURFACE, fg=TEXT, font=(FONT, 13, "bold"), anchor="w").pack(fill="x", padx=14, pady=(10, 2))
         tk.Label(info, textvariable=self.sort_details, bg=SURFACE, fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=14, pady=(0, 10))
 
-        self.viewer = tk.Frame(shell, bg="#111214", highlightbackground=BORDER, highlightthickness=1)
-        self.viewer.pack(fill="both", expand=True)
+        self.viewport = Viewport(shell)
+        self.viewer = self.viewport.canvas
         self.image_label = tk.Label(self.viewer, text="Loading image…", bg="#111214", fg=MUTED, justify="center")
         self.image_label.place(relx=0.5, rely=0.5, anchor="center")
-        self.viewer.bind("<Configure>", self._schedule_render)
 
         keybar = tk.Frame(shell, bg=BG)
         keybar.pack(fill="x", pady=(10, 0))
@@ -912,7 +902,7 @@ class IntakeUI:
         def work(_report: Callable[[Any], None]) -> tuple[Image.Image, tuple[int, int]]:
             with Image.open(path) as opened:
                 dimensions = opened.size
-                corrected = ImageOps.exif_transpose(opened).convert("RGB").copy()
+                corrected = ImageOps.exif_transpose(opened).convert("RGB")
             return corrected, dimensions
 
         def done(result: Any, error: Exception | None) -> None:
@@ -930,27 +920,10 @@ class IntakeUI:
             else:
                 self.current_image, dimensions = result
                 self.sort_details.set(base + f"  •  {dimensions[0]} × {dimensions[1]}")
-                self._render_image()
+                self.image_label.destroy()
+                self.viewport.load(self.current_image)
 
         self._run_worker(work, done)
-
-    def _schedule_render(self, _event: tk.Event) -> None:
-        if self.current_image is None:
-            return
-        if self.resize_job:
-            self.root.after_cancel(self.resize_job)
-        self.resize_job = self.root.after(100, self._render_image)
-
-    def _render_image(self) -> None:
-        self.resize_job = None
-        if self.current_image is None:
-            return
-        width = max(100, self.viewer.winfo_width() - 24)
-        height = max(100, self.viewer.winfo_height() - 24)
-        resized = self.current_image.copy()
-        resized.thumbnail((width, height), Image.Resampling.LANCZOS)
-        self.current_photo = ImageTk.PhotoImage(resized)
-        self.image_label.configure(image=self.current_photo, text="")
 
     def _handle_sort_key(self, event: tk.Event) -> None:
         if self.disposed or self.app.intake_ui is not self:

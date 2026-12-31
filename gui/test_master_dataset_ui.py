@@ -101,8 +101,12 @@ class MasterDatasetUITests(unittest.TestCase):
         self.settle(browser)
         self.assertEqual(self.app.app_state, 'master_dataset_image')
         self.assertNotIn('Undo', buttons(self.root))
+        browser.viewer.event_generate('<MouseWheel>', delta=120, x=200, y=120)
+        self.root.update()
+        self.assertGreater(browser.viewport.view.scale, browser.viewport.fit.scale)
         browser.navigate_image(1)
         self.settle(browser)
+        self.assertEqual(browser.viewport.view, browser.viewport.fit)
         self.assertEqual(browser.image_index, 50)
         entry = browser.current_entry
         buttons(self.root)['Image Details'].invoke()

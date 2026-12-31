@@ -6,8 +6,8 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
-from PIL import Image, ImageTk
-from annotation_geometry import (ViewTransform, rectangle, move_rectangle, resize_rectangle,
+from viewport import Viewport, bounded, edge_speed, hint
+from annotation_geometry import (rectangle, move_rectangle, resize_rectangle,
                                  validate_rectangle, handle_points)
 from annotation_models import AnnotationProgress, BoundingBox
 from annotation_services import annotation_progress, open_editor, editor_classes, SaveQueue
@@ -51,6 +51,9 @@ class AnnotationUI(MasterDatasetUI):
         self.backup_start_count = 0
         self.mode_var = self.label_var = self.save_text = self.completion_text = self.backup_text = None
         super().__init__(app,project,origin)
+        self.held = set()
+        self.release_binding = self.root.bind('<KeyRelease>', self._release_key, add='+')
+        self.edge_job = None
 
     def _screen(self, state, title, subtitle=''):
         return super()._screen(state.replace('master_dataset','annotation'),title,subtitle)
@@ -232,7 +235,7 @@ class AnnotationUI(MasterDatasetUI):
             self.history,self.history_index = [],0
             self.selected_id = None
             self._render_editor()
-        self._task(lambda:open_editor(self.store,self.project.folder,entry),done)
+        self._task(lambda:open_editor(self.store,self.project.folder,entry,preview_size=None),done)
 
     def _render_editor(self):
         shell = self._screen('annotation_image',self.current_entry.name,
@@ -240,8 +243,12 @@ class AnnotationUI(MasterDatasetUI):
         nav = ttk.Frame(shell)
         nav.pack(fill='x',pady=(0,6))
         ttk.Button(nav,text='Back to Master Dataset' if self.origin=='dataset' else 'Back to Class',command=self._back_gallery).pack(side='left')
-        ttk.Button(nav,text='Previous',command=lambda:self.navigate_image(-1)).pack(side='left',padx=5)
-        ttk.Button(nav,text='Next',command=lambda:self.navigate_image(1)).pack(side='left')
+        action = ttk.Button(nav,text='Previous',command=lambda:self.navigate_image(-1))
+        hint(action, 'Previous · Ctrl + L')
+        action.pack(side='left',padx=5)
+        action = ttk.Button(nav,text='Next',command=lambda:self.navigate_image(1))
+        hint(action, 'Next · Ctrl + N')
+        action.pack(side='left')
         ttk.Button(nav,text='Image Details',command=lambda:show_image_details(self.app,self.current_entry.image)).pack(side='right')
         modes = ttk.Frame(shell)
         modes.pack(fill='x',pady=4)
@@ -257,7 +264,9 @@ class AnnotationUI(MasterDatasetUI):
         completion.pack(fill='x',pady=4)
         self.complete_button = ttk.Button(completion,text='Mark Complete',command=self.mark_complete)
         self.complete_button.pack(side='left')
-        ttk.Button(completion,text='Mark Complete & Next',command=lambda:self.mark_complete(True)).pack(side='left',padx=6)
+        action = ttk.Button(completion,text='Mark Complete & Next',command=lambda:self.mark_complete(True))
+        hint(action, 'Mark Complete & Next · Ctrl + Enter')
+        action.pack(side='left',padx=6)
         self.completion_text = tk.StringVar()
         ttk.Label(completion,textvariable=self.completion_text,foreground=MUTED).pack(side='left',padx=8)
         self.save_text = tk.StringVar(value='Saved' if self.document.revision else 'Not Started — no changes')
@@ -292,50 +301,36 @@ class AnnotationUI(MasterDatasetUI):
         self.class_combo.pack(fill='x',pady=5)
         self.class_combo.bind('<<ComboboxSelected>>',self._relabel)
         ttk.Button(sidebar,text='Create Class…',command=self.create_class_dialog).pack(fill='x',pady=4)
-        self.canvas = tk.Canvas(body,bg='#111214',highlightthickness=0,takefocus=True)
-        self.canvas.pack(side='left',fill='both',expand=True)
-        self.canvas.bind('<Configure>',self._canvas_configure)
+        self.viewport = Viewport(body, self._draw_boxes, lambda: bool(self.gesture or self.paused))
+        self.canvas = self.viewport.canvas
+        self.canvas.bind('<Configure>', lambda e: self.cancel_gesture() if self.gesture else None, add='+')
         self.canvas.bind('<ButtonPress-1>',self.pointer_down)
         self.canvas.bind('<B1-Motion>',self.pointer_move)
         self.canvas.bind('<Motion>',self.pointer_move)
         self.canvas.bind('<ButtonRelease-1>',self.pointer_up)
-        self.canvas.bind('<FocusOut>',lambda event:self.cancel_gesture())
-        self.transform = None
+        self.canvas.bind('<FocusOut>', lambda event: self.cancel_gesture(), add='+')
         self._class_names = dict(self.session.class_names)
         self._class_names.update({c.class_id:c.name for c in self.session.classes})
         available = {c.class_id for c in self.session.classes}
         for class_id in self._class_names.keys()-available:
             self._class_names[class_id] += ' (unavailable)'
         self._update_list()
-        self._later(20,self._render_canvas)
+        self.viewport.load(self.session.preview)
 
-    def _canvas_configure(self,event):
-        if self.gesture: self.cancel_gesture()
-        if self.resize_job:
-            self.root.after_cancel(self.resize_job)
-            self.timers.discard(self.resize_job)
-        self.resize_job = self._later(60,self._render_canvas)
-
-    def _render_canvas(self):
-        self.resize_job = None
-        if not self.session or not self.canvas.winfo_exists(): return
-        source = self.document.source
-        self.transform = ViewTransform.fit(source.width,source.height,self.canvas.winfo_width(),self.canvas.winfo_height())
-        size = max(1,round(source.width*self.transform.scale)),max(1,round(source.height*self.transform.scale))
-        image = self.session.preview.resize(size,Image.Resampling.BILINEAR)
-        self.photos['editor'] = ImageTk.PhotoImage(image,master=self.root)
-        image.close()
-        self.canvas.delete('all')
-        self.canvas.create_image(self.transform.x,self.transform.y,anchor='nw',image=self.photos['editor'])
-        self._draw_boxes()
+    @property
+    def transform(self):
+        return self.viewport.view
 
     def _draw_boxes(self,boxes=None):
         if not self.session or not self.transform: return
         self.canvas.delete('boxes')
-        boxes = self.document.boxes if boxes is None else boxes
+        if boxes is None:
+            boxes = (self.gesture or {}).get('result', self.document.boxes)
         for index,box in enumerate(boxes):
             x1,y1 = self.transform.canvas(box.coordinates[:2])
             x2,y2 = self.transform.canvas(box.coordinates[2:])
+            if x2 < 0 or y2 < 0 or x1 > self.canvas.winfo_width() or y1 > self.canvas.winfo_height():
+                continue
             color = COLORS[sum(box.class_id.encode())%len(COLORS)]
             ai = box.batch_id and not box.adjusted
             if ai: color = '#55b5ff'
@@ -386,7 +381,7 @@ class AnnotationUI(MasterDatasetUI):
             self.canvas.configure(cursor='crosshair' if self.mode_var.get()=='draw' else 'arrow')
 
     def pointer_down(self,event):
-        if self.paused or not self.session or not self.transform: return
+        if self.viewport.pan or self.paused or not self.session or not self.transform: return
         point = self.transform.image((event.x,event.y))
         width,height = self.document.source.width,self.document.source.height
         if not (0 <= point[0] <= width and 0 <= point[1] <= height): return
@@ -416,6 +411,9 @@ class AnnotationUI(MasterDatasetUI):
             return
         gesture = self.gesture
         gesture['point'] = point
+        if gesture['kind'] == 'draw':
+            self.edge_pointer = event
+            self._schedule_edge()
         source = self.document.source
         if gesture['kind']=='draw':
             coords = rectangle(gesture['start'],point,source.width,source.height)
@@ -430,9 +428,42 @@ class AnnotationUI(MasterDatasetUI):
         gesture['result'] = boxes
         self._draw_boxes(boxes)
 
+    def _stop_edge(self):
+        if self.edge_job:
+            self.root.after_cancel(self.edge_job)
+            self.edge_job = None
+
+    def _schedule_edge(self):
+        v = self.viewport
+        event = self.edge_pointer
+        velocity = edge_speed(event.x, v.area[0]), edge_speed(event.y, v.area[1])
+        if v.view == v.fit or not any(velocity):
+            self._stop_edge()
+        elif not self.edge_job:
+            self.edge_start = time.monotonic()
+            self.edge_job = self.root.after(16, self._edge_tick)
+
+    def _edge_tick(self):
+        self.edge_job = None
+        if not self.gesture or self.gesture['kind'] != 'draw':
+            return
+        v = self.viewport
+        event = self.edge_pointer
+        dt = min(.1, time.monotonic() - self.edge_start)
+        x, y = v.view.x, v.view.y
+        dx = edge_speed(event.x, v.area[0]) * dt
+        dy = edge_speed(event.y, v.area[1]) * dt
+        target = bounded(v.size, v.area, v.view.scale, x+dx, y+dy, automatic=True)
+        target = replace(target, x=target.x if dx*(target.x-x)>0 else x,
+                         y=target.y if dy*(target.y-y)>0 else y)
+        if target != v.view:
+            v.change(target)
+            self.pointer_move(event)
+
     def pointer_up(self,event):
         if not self.gesture: return
         self.pointer_move(event)
+        self._stop_edge()
         gesture,self.gesture = self.gesture,None
         if self.canvas.grab_current() is self.canvas: self.canvas.grab_release()
         boxes = gesture.get('result',gesture['boxes'])
@@ -445,6 +476,7 @@ class AnnotationUI(MasterDatasetUI):
         self._change_boxes(boxes)
 
     def cancel_gesture(self):
+        self._stop_edge()
         self.gesture = None
         if self.session and hasattr(self,'canvas') and self.canvas.winfo_exists():
             if self.canvas.grab_current() is self.canvas: self.canvas.grab_release()
@@ -647,6 +679,7 @@ class AnnotationUI(MasterDatasetUI):
         self._reload_class(lambda:self.show_gallery(page,self.anchor))
 
     def _close_session(self):
+        if self.gesture: self.cancel_gesture()
         if self.save_queue:
             self.save_queue.close()
             self.save_queue = None
@@ -763,6 +796,11 @@ class AnnotationUI(MasterDatasetUI):
             ttk.Button(row,text='Cancel',command=dialog.destroy).pack(side='right')
         self._task(store.backups,done)
 
+    def _release_key(self, event):
+        self.held.discard(event.keysym.lower())
+        if event.keysym.startswith('Control'):
+            self.held.clear()
+
     def _handle_key(self,event):
         if self.disposed or getattr(self.app,'annotation_ui',None) is not self or self.paused: return
         if self.root.grab_current() not in (None,self.root,getattr(self,'canvas',None)): return
@@ -775,6 +813,7 @@ class AnnotationUI(MasterDatasetUI):
                 return 'break'
             return
         key = event.keysym.lower()
+        if self.viewport.pan: return 'break'
         if key=='escape':
             if self.gesture: self.cancel_gesture()
             else:
@@ -784,6 +823,16 @@ class AnnotationUI(MasterDatasetUI):
             return 'break'
         if self.gesture: return
         control = bool(event.state & 4)
+        if control and key in ('return','kp_enter','n','l'):
+            if self.app.app_state != 'annotation_image' or self.transition or self.mutating or event.state & 9:
+                return
+            if key not in self.held:
+                self.held.add(key)
+                if key in ('return','kp_enter'):
+                    self.mark_complete(advance=True)
+                else:
+                    self.navigate_image(1 if key == 'n' else -1)
+            return 'break'
         if control and key=='z': self.redo() if event.state & 1 else self.undo()
         elif control and key=='y': self.redo()
         elif key=='delete': self.delete_selected()
@@ -799,5 +848,6 @@ class AnnotationUI(MasterDatasetUI):
         self._close_session()
         if self.backup_future and not self.backup_future.done():
             raise RuntimeError('Wait for the annotation checkpoint before disposal.')
+        self.root.unbind('<KeyRelease>', self.release_binding)
         super().dispose()
         self.mode_var = self.label_var = self.save_text = self.completion_text = self.backup_text = None

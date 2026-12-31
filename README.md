@@ -116,7 +116,24 @@ implementation details, and verification commands.
    SQLite files are created and managed automatically; no database installation is needed.
 
 See the [Annotations guide](docs/ANNOTATIONS.md) for controls, storage/recovery,
-class and library changes, and verification. YOLO dataset creation and zoom/pan are deferred.
+class and library changes, and verification. YOLO dataset creation is deferred.
+
+## Zoom and pan
+
+In Annotations, the Master Dataset image viewer and Intake sorting, roll the wheel
+over a detail to zoom around it. Each notch multiplies or divides magnification
+by 1.15. Drag with the middle or right button to pan. Double-click the right
+button to fit the whole image. Each new image opens at Fit.
+
+Use − and + to zoom at the center, **1:1** for native pixels or **Fit** to
+recenter. Zoom stops at 400% of native resolution. The miniature shows the
+visible area in yellow and is read-only. Gallery scrolling and Intake number
+keys keep their usual behavior.
+
+In Annotations, hold a drawing drag near an edge to scroll across a large
+subject. Escape cancels the drag. **Ctrl + Enter** marks the image complete
+and advances, **Ctrl + N** goes forward and **Ctrl + L** goes back within
+the current class and filter. Use **Mark Complete** to stay on the image.
 
 ## Legacy JPEG Sorter Use
 

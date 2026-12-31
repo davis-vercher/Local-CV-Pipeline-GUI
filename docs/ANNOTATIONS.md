@@ -88,8 +88,7 @@ copy and cancels pending plans. Start a fresh batch after restoring.
   History contains up to 100 current-image edits and clears when leaving the image.
   Undoing a relabel does not remove a newly created class folder.
 
-Images fit the editor without cropping, with EXIF orientation applied. Zoom and pan
-are deferred. Very small subjects remain limited by the displayed image resolution.
+Images fit the editor without cropping, with EXIF orientation applied. All editing tools work at every zoom level.
 Box coordinates are stored in full-resolution oriented image space, not screen pixels.
 
 ## Autosave and completion
@@ -210,4 +209,4 @@ Annotation models, geometry, persistence, coordination, and services are separat
 Tk. Indexed tracking inspection avoids whole-manifest cloning for ordinary box saves.
 Stable project/image/class/shape identities and content-bound documents provide the
 internal contract for a future dataset-creation tool. YOLO export, generated text/YAML,
-image-copy exports, automatic detection, zoom/pan, and other annotation types are deferred.
+image-copy exports, automatic detection, and other annotation types are deferred.

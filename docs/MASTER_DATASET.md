@@ -2,6 +2,19 @@
 
 Open a project and choose **Master Dataset**, or use **Review Master Dataset** from Intake. Both entry points use the same browser. Back returns to the screen you came from; Project Tools remains accessible from an Intake-origin summary.
 
+## Zoom and pan
+
+In Annotations, the Master Dataset image viewer and Intake sorting, roll the wheel
+over a detail to zoom around it. Each notch multiplies or divides magnification
+by 1.15. Drag with the middle or right button to pan. Double-click the right
+button to fit the whole image. Each new image opens at Fit.
+
+Use − and + to zoom at the center, **1:1** for native pixels or **Fit** to
+recenter. Zoom stops at 400% of native resolution. The miniature shows the
+visible area in yellow and is read-only. Gallery scrolling and Intake number
+keys keep their usual behavior.
+
+
 ## Browse classes and images
 
 The summary shows direct class folders, managed counts, and separate warnings/locations for unregistered, invalid, missing, or nested files. Class names open in-app galleries. **Open in Explorer** is a separate action.
