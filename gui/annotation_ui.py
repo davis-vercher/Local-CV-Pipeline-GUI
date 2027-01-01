@@ -332,12 +332,12 @@ class AnnotationUI(MasterDatasetUI):
             if x2 < 0 or y2 < 0 or x1 > self.canvas.winfo_width() or y1 > self.canvas.winfo_height():
                 continue
             color = COLORS[sum(box.class_id.encode())%len(COLORS)]
-            ai = box.batch_id and not box.adjusted
+            ai = self.document.state != 'complete' and box.batch_id and not box.adjusted
             if ai: color = '#55b5ff'
             selected = box.shape_id == self.selected_id
             self.canvas.create_rectangle(x1,y1,x2,y2,outline='#ffffff' if selected else color,width=3 if selected else 2,dash=(6,3) if ai else (),tags='boxes')
             label = f'{index+1}: {self._class_names.get(box.class_id,"Unavailable class")}'
-            if box.ai_label: label += '  '+box.ai_label
+            if self.document.state != 'complete' and box.ai_label: label += '  '+box.ai_label
             self.canvas.create_text(max(1,min(self.canvas.winfo_width()-100,x1)),max(1,y1-17),text=label,
                                     fill=color,anchor='nw',tags='boxes',font=(FONT,9,'bold'))
             if selected:
@@ -348,7 +348,8 @@ class AnnotationUI(MasterDatasetUI):
     def _update_list(self):
         self.box_list.delete(0,'end')
         for index,box in enumerate(self.document.boxes):
-            self.box_list.insert('end',f'{index+1}. {box.ai_label} {self._class_names.get(box.class_id,"Unavailable class")}')
+            prefix = f'{box.ai_label} ' if self.document.state != 'complete' and box.ai_label else ''
+            self.box_list.insert('end',f'{index+1}. {prefix}{self._class_names.get(box.class_id,"Unavailable class")}')
             if box.shape_id == self.selected_id:
                 self.box_list.selection_set(index)
                 self.box_list.see(index)
@@ -650,6 +651,7 @@ class AnnotationUI(MasterDatasetUI):
             self.document = replace(self.document,state='complete',completed_at=utc_now_iso(),batch_id=None)
             self._queue_save()
             self._update_list()
+            self._draw_boxes()
             if advance: self._barrier(lambda:self._navigate_ready(1))
         self._barrier(complete)
 

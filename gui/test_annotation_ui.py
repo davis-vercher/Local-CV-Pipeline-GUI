@@ -146,10 +146,40 @@ class AnnotationUITests(unittest.TestCase):
         ui.open_image(0)
         self.settle(ui)
         self.assertIn('AI 90.0%',ui.box_list.get(0))
+        box, = ui.document.boxes
+        rect,label = ui.canvas.find_withtag('boxes')
+        self.assertTrue(ui.canvas.itemcget(rect,'dash'))
+        self.assertEqual(ui.canvas.itemcget(label,'fill'),'#55b5ff')
         ui.mark_complete()
         self.settle(ui)
         self.assertEqual(ui.document.state,'complete')
+        self.assertEqual(ui.document.boxes,(box,))
+        rect,label = ui.canvas.find_withtag('boxes')
+        name = ui._class_names[box.class_id]
+        self.assertEqual(ui.box_list.get(0),f'1. {name}')
+        self.assertEqual(ui.canvas.itemcget(label,'text'),f'1: {name}')
+        self.assertFalse(ui.canvas.itemcget(rect,'dash'))
+        from annotation_ui import COLORS
+        color = COLORS[sum(box.class_id.encode())%len(COLORS)]
+        self.assertEqual(ui.canvas.itemcget(rect,'outline'),color)
+        self.assertEqual(ui.canvas.itemcget(label,'fill'),color)
         self.assertEqual(annotation_progress(ui.store,self.project.folder).complete,1)
+        ui._change_boxes([replace(box,adjusted=True)])
+        self.assertIn('AI original',ui.box_list.get(0))
+        ui.mark_complete(advance=True)
+        self.settle(ui)
+        self.assertEqual(ui.box_list.get(0),f'1. {name}')
+        ui._close_session()
+        ui._show_image()
+        self.settle(ui)
+        self.assertEqual(ui.document.boxes,(replace(box,adjusted=True),))
+        self.assertEqual(ui.box_list.get(0),f'1. {name}')
+        ui.selected_id = box.shape_id
+        ui._draw_boxes()
+        rect,label,*handles = ui.canvas.find_withtag('boxes')
+        self.assertTrue(handles)
+        self.assertEqual(ui.canvas.itemcget(rect,'outline'),'#ffffff')
+        self.assertEqual(ui.canvas.itemcget(label,'text'),f'1: {name}')
 
     def test_draw_resize_move_delete_history_completion_and_home_bar(self):
         ui = self.editor()
