@@ -57,7 +57,10 @@ Auto Annotate after correcting the problem.
    in Unfinished. Dashed blue boxes show model confidence. Adjusted boxes display
    the original score as historical information. An edit puts the image In Progress,
    even after reversing that edit. Only **Mark Complete** or **Mark Complete & Next**
-   counts toward Home progress. Check empty images for misses before completing.
+   counts toward Home progress. Completed images use solid class-colored boxes
+   and hide AI labels and scores on the canvas and in the list. Editing the image
+   restores those indicators until you mark it complete again. Check empty images
+   for misses before completing.
 
 ### Undo and recovery
 
